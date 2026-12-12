@@ -8,3 +8,5 @@ func_001708A0   model element draw -> sdk/h3d_fog.c (its per-material fog words 
 func_00405810   TextBox layout context -> arabic/hooks.cpp
 func_0040A7EC   nw::snd SoundArchivePlayer::detail_SetupSoundImpl -> sdk/rumble_sfx.c (Wave 3C rumble SFX observer)
 func_0032259C   frame vtbl+0x78 swap -> sdk/render_early.c (runs the bound list and swaps this tick's slot before the vblank wait)
+func_002BEEA8   release R3 map freeze before native tab decisions (sdk/menu_control.c)
+func_00438C78   identify the live bell page on entry (sdk/menu_control.c)

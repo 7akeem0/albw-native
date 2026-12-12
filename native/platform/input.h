@@ -74,7 +74,7 @@
  *   CSTICK_UP CSTICK_DOWN CSTICK_LEFT CSTICK_RIGHT
  *   MENU                                         frontend menu (PlatInput.menu)
  *   QUIT                                         leave the game (plat_poll() returns 0)
- *   SCREEN                                       single-screen mode: the other screen
+ *   SCREEN                                       bottom menu / back
  *   WALK                                         held: the circle pad at walk_speed
  *
  * Bindings: "none", or a comma-separated list of alternatives (any one triggers the action);
@@ -120,7 +120,7 @@ typedef enum InAction {
     IN_CPAD_UP, IN_CPAD_DOWN, IN_CPAD_LEFT, IN_CPAD_RIGHT,
     IN_CSTICK_UP, IN_CSTICK_DOWN, IN_CSTICK_LEFT, IN_CSTICK_RIGHT,
     IN_MENU, IN_QUIT,
-    IN_SCREEN,          /* single-screen mode: bring the other screen up / back (frontend) */
+    IN_SCREEN,          /* bring up the bottom menu / back (frontend) */
     IN_WALK,            /* held: the circle pad at walk_speed percent (frontend, never seen by the game) */
     IN_ACTION_COUNT
 } InAction;

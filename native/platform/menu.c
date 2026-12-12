@@ -117,7 +117,7 @@ static const char *bind_action_label(int a) {
         "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
         "Circle Pad Up", "Circle Pad Down", "Circle Pad Left", "Circle Pad Right",
         "C-Stick Up", "C-Stick Down", "C-Stick Left", "C-Stick Right",
-        "Input Menu", "Esc Menu", "Other Screen", "Walk"
+        "Input Menu", "Esc Menu", "Bottom Menu", "Walk"
     };
     return (unsigned)a < IN_ACTION_COUNT ? L[a] : "?";
 }
@@ -825,7 +825,7 @@ static MENU_NOINLINE const char *menu_help(int i) {
     case MI_WINDOWS: return "Use separate OS windows per 3DS screen or one joined window (shortcut F5).";
     case MI_FULLSCREEN: return "Toggle fullscreen mode on the primary display (F11 or Alt+Enter).";
     case MI_RES: return "Internal 3D rendering scale (1x = 400x240 native). Higher values sharpen 3D geometry.";
-    case MI_SINGLE: return "Focus on one 3DS screen at a time; Tab / Right-Stick flips screens (F9).";
+    case MI_SINGLE: return "Focus on one 3DS screen (F9). Tab / Right-Stick opens the bottom menu.";
     case MI_SS_ITEMS: return "Draw X / Y / B equipped item buttons cleanly in the top screen corner in single-screen mode.";
     case MI_WIDE: return "Render top screen at true 16:9 widescreen field of view without stretching (F10).";
     case MI_ZOOM: return "Pull the camera back further (100% = original). Press P or click Live Preview to preview in-game.";

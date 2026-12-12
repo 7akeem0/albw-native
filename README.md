@@ -174,11 +174,18 @@ Since v0.4.0 the Esc menu is a scalable, responsive interface grouped into six s
 One window shows one screen at a time – handy on a laptop, TV or the Steam Deck. Turn it on with
 **F9** (or `Esc > Screens`).
 
-- The top screen (the game) is shown; **Tab** (controller: right-stick click) flips to the bottom
-  screen and back.
-- **Start** brings up the bottom screen (map, Gear, Items); **Select** opens the game's pause menu.
-- On the bottom screen the **D-pad** moves a selector between buttons and items and **A** taps the
-  selected one – no mouse needed.
+- Click the **right stick** or press **Tab** to open the bottom menu over the game.
+  This also works in joined and separate windows. Press it again or use **B** to go back.
+- Use the **D-pad** or **left stick** to move and **A** to confirm. Hold **A** on the
+  world switch once unlocked. Use **A** on a floor or scroll arrow in a dungeon.
+  In Items, **A** assigns to **Y**. **X** and **Y**
+  still assign directly. In Gear, **A** shows the selected equipment description again.
+- During a tutorial or event, use the same **right stick** click or **Tab** to see
+  a requested touch button. The event keeps running. Press **A** on the button
+  and release it. Close the overlay to resume normal dialogue controls.
+- **Start** goes to the game, including its pause menu. In the opening, press
+  **Start** to reveal Skip, then **Tab** or the **right stick** and **A** to tap it.
+  Some demos have just the Skip button and no separate cursor.
 - At the file select the save list (bottom screen) is shown by itself; the game switches back to
   the top screen when you start playing.
 - Your equipped items (X, Y and B) are shown as small round icons in the bottom-right corner of

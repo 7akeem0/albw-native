@@ -499,6 +499,11 @@ suite_platform_standalone() {
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
+        bash native/sdk/test/menu_control_test.sh "$m" || return 1
+        if [[ "$m" == 32 ]]; then
+            bash native/sdk/test/menu_handlers_test.sh || return 1
+            bash native/sdk/test/menu_frame_test.sh || return 1
+        fi
         # render-then-present wrapper of 0032259C (sdk/render_early.c; SPEC-frame-interpolation section 4)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/sdk/render_early.c native/sdk/test/render_early_test.c -o "$TMP/render_early_test$m" || return 1
