@@ -1753,9 +1753,12 @@ static void item_region(const Target *bt, int i, int *x0, int *y0, int *w, int *
 static int g_items_have[3];
 static unsigned g_items_rb_frame;
 
+/* The native shortcut already occupies the right side of the field. */
+__attribute__((weak)) int albw_strip_active(void) { return 0; }
+
 static void items_composite(GLuint fbo, const Layout *l) {
     Readback *rb = &g_rb[RB_ITEMS];
-    if (g_menu_overlay || !plat_single_screen_active() || !g_layout_cfg.ss_items || g_layout_cfg.show_bottom || g_ss_front ||
+    if (g_menu_overlay || albw_strip_active() || !plat_single_screen_active() || !g_layout_cfg.ss_items || g_layout_cfg.show_bottom || g_ss_front ||
         !l->visible[SCREEN_TOP] || at_title()) {
         g_items_have[0] = g_items_have[1] = g_items_have[2] = 0; g_items_rb_frame = 0;
         rb_cancel(rb);

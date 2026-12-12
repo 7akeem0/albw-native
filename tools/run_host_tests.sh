@@ -503,6 +503,7 @@ suite_platform_standalone() {
         if [[ "$m" == 32 ]]; then
             bash native/sdk/test/menu_handlers_test.sh || return 1
             bash native/sdk/test/menu_frame_test.sh || return 1
+            bash native/sdk/test/item_strip_test.sh || return 1
         fi
         # render-then-present wrapper of 0032259C (sdk/render_early.c; SPEC-frame-interpolation section 4)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \

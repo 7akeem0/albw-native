@@ -1,6 +1,10 @@
 /* Isolated i386 HID -> controller -> render input gate -> hit -> tab.
  * Only prepared objects. No scheduler, renderer, game startup or assets. */
 #include "../../platform/platform.h"
+#include "../item_strip.h"
+int albw_strip_active(void) { return 0; }
+int albw_strip_input(PlatInput *p, uint32_t edge, int ready)
+{ (void)p; (void)edge; (void)ready; return 0; }
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

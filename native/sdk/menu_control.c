@@ -1,6 +1,7 @@
 /* R3 freezes the field map only. Scripted pages run live and native
  * children keep their own input and freeze lifetimes. State travels in .ssmap. */
 #include "hits.h"
+#include "item_strip.h"
 #include "../platform/platform.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -118,7 +119,7 @@ extern const uint32_t DAT_004578f0;
 extern const char s_SE_S_SELECT_004578f8[];
 extern void func_00533078(uint32_t, const uint32_t *, unsigned);
 
-static uint32_t stick_edges(const PlatInput *p)
+uint32_t albw_menu_stick_edges(const PlatInput *p)
 {
     if (!p->cpad_x && !p->cpad_y && !menu.calibrated) return 0;
     if (!menu.calibrated) {
@@ -185,7 +186,7 @@ static int focus(PlatInput *p, uint32_t ui, uint32_t edge, uint32_t page)
         return 1;
     }
     uint32_t keys = p->held;
-    uint32_t dirs = stick_edges(p) | (edge & (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT));
+    uint32_t dirs = albw_menu_stick_edges(p) | (edge & (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT));
     p->held &= ~(DIRS | KEY_A | KEY_B);
     if (!menu.prompt_ui) p->held &= ~(KEY_X | KEY_Y | KEY_L | KEY_R);
     p->cpad_x = p->cpad_y = 0;
@@ -283,6 +284,19 @@ int albw_menu_input(PlatInput *p, int context)
 {
     uint32_t raw = p->held, edge = raw & ~menu.previous;
     menu.previous = raw;
+    /* The field shortcut owns the top screen. Never request the R3 overlay
+     * or translate its A into a touch while it owns the controls. */
+    if (albw_strip_active() || (!menu.root && !menu.prompt_ui && (edge & (KEY_ZL | KEY_ZR)))) {
+        uint32_t ui = data_007142C8[0];
+        uint32_t root = ui && context == MENU_FIELD ? WORD(ui, 0x80) : 0;
+        int ready = open_layout(root) && albw_touch_page() == root &&
+                    !scripted_ui(ui, BYTE(root,0x78), BYTE(root,0x9c), context);
+        if (albw_strip_input(p, edge, ready)) {
+            menu.suppress = raw & (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | DIRS);
+            if (!albw_strip_active()) menu.calibrated = menu.stick = 0;
+            return 0;
+        }
+    }
     if (context == MENU_TITLE) {
         /* No suppression, aliases or overlay input across the task boundary. */
         if (menu.root || menu.prompt_ui) release_map(data_007142C8[0]);

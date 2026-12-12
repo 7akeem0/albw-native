@@ -260,6 +260,7 @@ void input_defaults(InputConfig *c) {
     c->toggle = 0;
     static const char *const KEYS[IN_ACTION_COUNT] = {
         [IN_A] = "X", [IN_B] = "Z", [IN_X] = "S", [IN_Y] = "A", [IN_L] = "Q", [IN_R] = "W",
+        [IN_ZL] = "E", [IN_ZR] = "R",
         [IN_START] = "Return", [IN_SELECT] = "Right Shift, Backspace",
         [IN_DUP] = "I", [IN_DDOWN] = "K", [IN_DLEFT] = "J", [IN_DRIGHT] = "L",
         [IN_CPAD_UP] = "Up", [IN_CPAD_DOWN] = "Down", [IN_CPAD_LEFT] = "Left", [IN_CPAD_RIGHT] = "Right",

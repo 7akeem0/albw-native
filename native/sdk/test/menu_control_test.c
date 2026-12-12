@@ -4,6 +4,10 @@
 #include <string.h>
 #include "../hits.h"
 #include "../../platform/platform.h"
+#include "../item_strip.h"
+int albw_strip_active(void) { return 0; }
+int albw_strip_input(PlatInput *p, uint32_t edge, int ready)
+{ (void)p; (void)edge; (void)ready; return 0; }
 
 #define PTR(a) ((uint32_t)(uintptr_t)(a))
 #define W(a,o) (*(uint32_t *)((uint8_t *)(a)+(o)))

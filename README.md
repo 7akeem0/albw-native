@@ -132,6 +132,15 @@ are on a 3DS, plus dual-motor rumble (20 cues, strength / sustain / opt-in low-H
 | Y | A | | Walk (hold) | Left Shift (30–90 % speed in `Esc > Controls`) |
 | Touch screen | mouse on the bottom screen | | Hold-to-toggle | `T` (or right-stick click) on a binding row |
 
+While standing or walking in the field, tap **ZL / L2** (keyboard **E**) or **ZR / R2**
+(keyboard **R**) to pause and open the item strip. Tap up or down on the D-pad or
+left stick to scroll.
+Press **X** (keyboard **S**, requires the Pouch) or **Y** (keyboard **A**) to
+equip the centre item on that button. Press **B** or either trigger to cancel.
+The centre item shows **Y** alone until you have the Pouch, then **X** above **Y**.
+The game's **A** button and a locked **X** sound a warning and leave the strip open.
+The Items slider controls the list. Change bindings in Esc > Controls.
+
 | Key | Action |
 |---|---|
 | Esc / F1 (controller: L3 or Guide) | pause menu (`File`, `Display`, `Screens`, `Controls`, `Support`, `Advanced`), with live preview, save-state thumbnails, search (`/` or `Ctrl+F`), and quick reset (`Backspace`, Pad-`X`, or clicking the row's `R` badge) |
