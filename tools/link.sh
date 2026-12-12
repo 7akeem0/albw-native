@@ -85,6 +85,10 @@ if [[ $ARCH == android && "${ALBW_FCONV_INTERIM:-1}" == 1 && ( ! -f $B/fconv_int
     python3 tools/fconv_interim.py --arch android | tail -1
 fi
 NATIVE=()
+clang "${CFLAGS[@]}" -c native/arabic/archive.c -o "$B/native/arabic_archive.o"
+NATIVE+=("$B/native/arabic_archive.o")
+clang "${CFLAGS[@]}" -std=c++17 -fno-exceptions -fno-rtti -c native/arabic/hooks.cpp -o "$B/native/arabic.o"
+NATIVE+=("$B/native/arabic.o")
 PLATFORM_SRC="native/platform/platform.c native/platform/drmlease.c native/platform/lease_touch.c third_party/wayland/drm-lease-v1-protocol.c"
 [[ $ARCH == android ]] && PLATFORM_SRC="native/platform/platform.c native/platform/android.c"
 if [[ $ARCH == android ]]; then

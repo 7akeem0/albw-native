@@ -192,9 +192,17 @@ Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.confi
 
 The European game has English, French, German, Italian and Spanish text, all in your ROM. By default
 the game follows your computer's language (English for any other). To choose: `Esc > File >
-Language`, then `File > Reset game` (the text loads at start-up). The same setting is the `language`
-line in `layout.cfg` (`system`, `en`, `fr`, `de`, `it`, `es`); `ALBW_LANGUAGE=<fr|de|it|es|en or a
-3DS code 0-11>` overrides it.
+Game language`, use left/right, then choose Restart (Enter or A). Unsaved progress will be lost.
+Esc or B cancels. The same setting is the `language`
+line in `layout.cfg` (`system`, `en`, `fr`, `de`, `it`, `es`, `ar`). The environment variable
+`ALBW_LANGUAGE` overrides it with a language code such as `ar` or a numeric 3DS code from 0 to 11.
+
+Choose **Arabic** explicitly. At startup the port combines the translation,
+font and title artwork with the European ROM in memory. No separate mod or installation is needed.
+The 29 translated archives take precedence over loose files at those paths while Arabic is active.
+If the ROM does not match the supported archives, the port logs a warning and falls back to English.
+Use the same Arabic setting when loading a save state. Regular game saves can change languages.
+Set `ALBW_ARABIC_TRACE=1` to log archive sizes, pane dimensions, wrap decisions and line widths.
 
 **Portable mode:** create a folder named `albw-data` next to the AppImage (or `ALBW.exe`) and
 everything – saves, save states, settings, screenshots, logs – is kept in it. Or start with

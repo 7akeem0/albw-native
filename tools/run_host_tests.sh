@@ -402,6 +402,8 @@ typedef uint32_t SDL_PropertiesID;
 typedef uint32_t SDL_InitFlags;
 typedef struct SDL_Gamepad SDL_Gamepad;
 typedef void (*SDL_FunctionPointer)(void);
+#define SDL_MESSAGEBOX_ERROR 0x10u
+extern bool SDL_ShowSimpleMessageBox(unsigned, const char *, const char *, void *);
 #define SDL_INIT_GAMEPAD 0x00002000u
 #define SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN "SDL.gamepad.cap.rumble"
 typedef enum {
@@ -656,6 +658,12 @@ suite_linux_launch() {
 
 # --- 4b. Screen layout / layout.cfg (native/platform/layout.c & ui_layout.c) ---
 suite_layout() {
+    python3 native/arabic/check_recipes.py || return 1
+    if [[ "$NO_32BIT" != 1 ]]; then
+        clang -m32 -std=c++17 -O2 -fno-strict-aliasing -fno-exceptions -fno-rtti -Wall -Werror \
+            native/arabic/test.cpp -o "$TMP/arabic_test" || return 1
+        "$TMP/arabic_test" || return 1
+    fi
     local m
     for m in "${ARCHES[@]}"; do
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
@@ -700,6 +708,7 @@ EOF
 
 # --- 5. Runtime savestate / ss_convert compile checks ---
 suite_runtime_ss_compile() {
+    local -a SDL_CFLAGS=()
     local m
     for m in "${ARCHES[@]}"; do
         local cf=(-m"$m" -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing
@@ -708,6 +717,10 @@ suite_runtime_ss_compile() {
         clang "${cf[@]}" -c native/runtime/savestate.c -o "$TMP/savestate_$m.o" || return 1
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
+        resolve_sdl_cflags "$m"
+        clang "${cf[@]}" "${SDL_CFLAGS[@]}" -fms-extensions -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            native/arabic/state_test.c native/sdk/fs.c native/runtime/pmem.c -o "$TMP/arabic_state_$m" || return 1
+        "$TMP/arabic_state_$m" || return 1
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
         # misaligned typed access traps (the SYMS trailer is unaligned)
         clang "${cf[@]}" -Werror -fsanitize=alignment -fsanitize-trap=alignment \

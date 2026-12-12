@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../platform/platform.h"
+#include "../arabic/archive.h"
 #include "../runtime/runtime.h"
 
 /* ---------------------------------------------------------------------------------------------
@@ -517,17 +518,27 @@ static int lang_code(const char *s) {
     return -1;
 }
 
-/* The game language, first found of: ALBW_LANGUAGE (power users), a `language <fr|de|it|es|en|0-11>` line in
+/* The game language, first found of: ALBW_LANGUAGE (power users), a `language <fr|de|it|es|en|ar|0-11>` line in
  * layout.cfg (the config folder), the computer's own language (LC_ALL / LC_MESSAGES / LANG; the Windows loader
  * sets LANG from the user's language), English. The EU game has English, French, German, Italian and Spanish
  * text: any other language falls back to English. The text archive loads at start-up, so a change needs a restart. */
 extern const char *layout_default_path(void);
-static int cfg_language(void) {
+/* A port-only selection. The guest must still ask for the EU English paths.
+ * Keep locale detection and all numeric 3DS overrides unchanged. */
+enum { LANGUAGE_ARABIC = 12 };
+int albw_arabic;
+int cfg_language_forced(void) {
+    const char *e = getenv("ALBW_LANGUAGE");
+    return e && *e && (!strcasecmp(e, "ar") || lang_code(e) >= 0);
+}
+
+int cfg_language(void) {
     static int cached = -1;
     if (cached >= 0) return cached;
     int code = -1, forced = 0;
     const char *e = getenv("ALBW_LANGUAGE");
-    if (e && *e) forced = (code = lang_code(e)) >= 0;
+    if (e && !strcasecmp(e, "ar")) code = LANGUAGE_ARABIC;
+    else if (e && *e) forced = (code = lang_code(e)) >= 0;
     if (code < 0) {
         FILE *f = fopen(layout_default_path(), "r");
         char line[256];
@@ -535,7 +546,7 @@ static int cfg_language(void) {
             char *h = strchr(line, '#');
             if (h) *h = 0;
             char key[32] = "", arg[64] = "";
-            if (sscanf(line, "%31s %63s", key, arg) == 2 && !strcmp(key, "language")) { code = lang_code(arg); break; }
+            if (sscanf(line, "%31s %63s", key, arg) == 2 && !strcmp(key, "language")) { code = !strcasecmp(arg, "ar") ? LANGUAGE_ARABIC : lang_code(arg); break; }
         }
         if (f) fclose(f);
     }
@@ -545,9 +556,13 @@ static int cfg_language(void) {
         if (!v || !*v) v = getenv("LANG");
         if (v && *v) code = lang_code(v);
     }
+    if (code == LANGUAGE_ARABIC) {
+        albw_arabic = 1;
+        code = 1;
+    }
     if (!forced && (code < 1 || code > 5)) code = CFG_DEFAULT_LANGUAGE;   /* the EU game ships 1-5 only */
     static int logged;
-    if (!logged++) fprintf(stderr, "cfg: game language %d (%s)\n", code, code == 0 ? "Japanese" : code == 1 ? "English" : code == 2 ? "French" : code == 3 ? "German" : code == 4 ? "Italian" : code == 5 ? "Spanish" : "other");
+    if (!logged++) fprintf(stderr, "cfg: game language %d (%s)\n", code, albw_arabic ? "Arabic" : code == 0 ? "Japanese" : code == 1 ? "English" : code == 2 ? "French" : code == 3 ? "German" : code == 4 ? "Italian" : code == 5 ? "Spanish" : "other");
     return cached = code;
 }
 
