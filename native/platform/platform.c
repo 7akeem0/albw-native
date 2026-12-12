@@ -3221,10 +3221,7 @@ static __attribute__((noinline)) void pace_soft(int speed) {
     uint64_t t = clk_write_begin();
     int ev = PACE_SOFT_WAIT;
     uint64_t target = pace_soft_step(&g_clk, &g_clk_frame, t, speed, &ev);
-    if (ev == PACE_SOFT_LATE && g_pcfg.late_now) {   /* the vblank that just passed is this frame's: no wait */
-        g_clk_frame = pace_clock_count(&g_clk, t);
-        target = 0;
-    }
+    if (g_pcfg.late_now) target = pace_soft_late_now(&g_clk, &g_clk_frame, t, ev, target);   /* a late frame: no wait */
     clk_write_end();
     if (target) pace_sleep_until(target);
 }

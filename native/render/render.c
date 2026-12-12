@@ -183,6 +183,19 @@ static void rlog(const char *fmt, ...) {
 #if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
 #define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS host tests */
 #endif
+/* render_env (render.h): the switches, read once */
+static const char *g_renv[RENV_COUNT];
+static pthread_once_t g_renv_once = PTHREAD_ONCE_INIT;
+static void renv_load(void) {
+#define X(n) g_renv[RENV_##n] = getenv("ALBW_" #n);
+    RENDER_ENV_LIST(X)
+#undef X
+}
+const char *render_env(RenderEnv which) {
+    pthread_once(&g_renv_once, renv_load);
+    return (unsigned)which < RENV_COUNT ? g_renv[which] : NULL;
+}
+
 static pthread_mutex_t g_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static void lock(void) { pthread_mutex_lock(&g_lock); }
 static void unlock(void) { pthread_mutex_unlock(&g_lock); }
@@ -4502,15 +4515,21 @@ static void upload_uniforms(Program *p) {
  * coherent, and each upload is a memcpy. A glMapBufferRange / glUnmapBuffer pair per draw costs a driver
  * call and, on Mali, a kernel cache-sync ioctl (basep_ioctl_mem_sync: about 9 % of the main thread in a
  * busy area on a Pixel 6). An immutable buffer cannot be orphaned, so the ring is cut into PS_SEGS
- * segments: a segment gets a fence once the draws that read it are issued (at the next upload after the
- * writer moved on), and the writer waits for that fence before it writes the segment again, a lap later.
+ * segments: a segment gets a fence once every draw that reads it is issued (when the next draw's set-up
+ * starts after the writer moved on: a draw makes several uploads, so "the next upload" is too early), and the
+ * writer waits for that fence before it writes the segment again, a lap later. Only a fence that signalled
+ * lets the writer in: without a sync object, on a wait error or after PS_WAIT_TRIES blocking waits the ring is
+ * given up for the rest of the run (ps_retire: back to a buffer mapped per upload).
  * ALBW_STREAM=map | subdata | persist (default on Android: persist when the extension is there, else map;
  * elsewhere: map). */
 #define PS_SEGS 4
+#define PS_WAIT_NS 1000000000ull   /* one blocking wait for a segment's fence ... */
+#define PS_WAIT_TRIES 3            /* ... and how many of them before the GPU is taken for stuck */
 struct PStream {
     uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
     void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
     unsigned pending;       /* segments the writer left whose fence is still to be inserted */
+    unsigned inflight;      /* segments written for the draw being set up: not issued yet, nothing can wait for it */
     int cur;                /* the segment the writer is in */
 };
 static PStream g_ps_vbo, g_ps_ibo;
@@ -4577,52 +4596,131 @@ static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *
     glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
 }
 
-/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap) */
-static void ps_reserve(PStream *ps, size_t cap, size_t o, size_t n) {
-    size_t seg = cap / PS_SEGS;
-    if (ps->pending) {   /* the draws reading the segments left last time are issued now: fence them */
-        for (int k = 0; k < PS_SEGS; k++)
-            if (ps->pending & (1u << k)) {
-                if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
-                ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
-            }
-        ps->pending = 0;
-    }
-    int last = (int)((o + n - 1) / seg);
-    for (int k = (int)(o / seg);; k = (k + 1) % PS_SEGS) {
-        if (k != ps->cur) {
-            ps->pending |= 1u << ps->cur;
-            ps->cur = k;
-            if (ps->fence[k]) {   /* written a lap ago: wait until the GPU has read it */
-                render_ps_waits++;
-                GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
-                if (r == 0x911B /* TIMEOUT_EXPIRED */) {
-                    render_ps_blocked++;
-                    while ((r = rgl_client_wait_sync(ps->fence[k], 0x00000001 /* FLUSH */, 1000000000ull)) == 0x911B) {}
-                }
-                rgl_delete_sync(ps->fence[k]);
-                ps->fence[k] = NULL;
-            }
+/* give one ring up: its buffer is deleted (GL keeps the store for the draws already issued from it) and replaced
+ * by an ordinary one that streams the old way */
+static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, size_t *off) {
+    if (!ps->ptr) return;
+    for (int k = 0; k < PS_SEGS; k++)
+        if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
+    glBindBuffer(target, *buf);
+    /* GL_FALSE: the store was lost while it was mapped, so draws already issued from it may have read anything -
+       inside a capture window a failure of the frame, as on the map-per-upload path */
+    if (!rgl_unmap(target)) gl_fault_note();
+    glDeleteBuffers(1, buf);
+    glGenBuffers(1, buf);
+    glBindBuffer(target, *buf);
+    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+    memset(ps, 0, sizeof *ps);
+    *off = 0;
+}
+
+/* persistent streaming is given up for the rest of the run (a segment's fence could not be made or never
+ * signalled, so nothing says when the GPU is done with it): both rings go back to map-per-upload buffers. Called
+ * with the stream VAO bound (the index buffer binding is VAO state). A draw being set up has uploads and attribute
+ * pointers in the old buffers: its caller drops it. Happens once (the rings are gone afterwards). */
+static void ps_retire(const char *why) {
+    rlog("GL: persistent vertex streaming given up (%s): map per upload", why);
+    ps_retire_ring(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo, &R.vbo_off);
+    ps_retire_ring(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo, &R.ibo_off);
+    g_stream_mode = 0;
+    /* deleting the vertex buffer detached it from the stream VAO's enabled arrays, and scan-out draws with that
+       VAO next (gl_VertexID only: an enabled array without a buffer makes that draw undefined): none stays
+       enabled. The next draw_setup enables what it uses */
+    for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) rglDisableVertexAttribArray((GLuint)i);
+    g_gl_rvao_enabled = 0;
+    g_gl_rvao_enabled_valid = true;
+    (void)gl_err_drain();   /* the failure's own GL error (no sync object: GL_OUT_OF_MEMORY) is not a later command's */
+}
+
+/* fence the segments in mask: every draw issued so far comes before the fence. false: no sync object */
+static bool ps_fence(PStream *ps, unsigned mask) {
+    for (int k = 0; k < PS_SEGS; k++)
+        if (mask & (1u << k)) {
+            if (ps->fence[k]) rgl_delete_sync(ps->fence[k]);
+            ps->fence[k] = rgl_fence_sync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+            if (!ps->fence[k]) return false;
         }
-        if (k == last) break;
+    ps->pending &= ~mask;
+    return true;
+}
+
+/* wait until the GPU has read segment k (written a lap ago). true only when its fence signalled; a wait error
+ * or a fence still unsignalled after PS_WAIT_TRIES blocking waits is not a permission to write */
+static bool ps_wait(PStream *ps, int k) {
+    render_ps_waits++;
+    GLenum r = rgl_client_wait_sync(ps->fence[k], 0, 0);
+    if (r == 0x911B /* TIMEOUT_EXPIRED */) {
+        render_ps_blocked++;
+        for (int t = 0; t < PS_WAIT_TRIES && r == 0x911B; t++)
+            r = rgl_client_wait_sync(ps->fence[k], 0x00000001 /* FLUSH */, PS_WAIT_NS);
+    }
+    if (r != 0x911A /* ALREADY_SIGNALED */ && r != 0x911C /* CONDITION_SATISFIED */) return false;
+    rgl_delete_sync(ps->fence[k]);
+    ps->fence[k] = NULL;
+    return true;
+}
+
+/* a draw's set-up starts (its VAO is bound): every earlier draw is issued, so the segments the writer has left
+ * since get their fence here - after the last draw that reads them - and no upload belongs to an unissued draw
+ * any more */
+static void ps_draw_begin(void) {
+    PStream *const rings[2] = {&g_ps_vbo, &g_ps_ibo};
+    for (int i = 0; i < 2; i++) {
+        PStream *ps = rings[i];
+        if (!ps->ptr) continue;
+        ps->inflight = 0;
+        if (ps->pending && !ps_fence(ps, ps->pending)) { ps_retire("no sync object"); return; }
     }
 }
 
-/* append to a streaming buffer, orphaning it when full; returns the offset */
-static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n) {
-    if (rrp_guard()) return 0;   /* replay never streams (it draws from the frame-owned buffers) */
+/* persistent ring: make [o, o + n) writable (o already aligned; o + n <= cap; wrapped: the writer went back to
+ * offset 0 for it). false, nothing written and the draw dropped: the range holds bytes the draw being set up
+ * still needs (its uploads are longer than the ring), or the GPU never released a segment (the ring is retired) */
+static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped) {
+    size_t seg = cap / PS_SEGS;
+    int first = (int)(o / seg), last = (int)((o + n - 1) / seg);
+    /* the writer only appends to the segment it is in, so that one needs no wait - unless the range wrapped onto
+       it (an upload of most of the ring, starting over at 0 while the writer is still in segment 0): then it holds
+       bytes of issued draws like any other, and the writer leaves it and enters it again */
+    for (int k = first; k <= last; k++)
+        if ((wrapped || k != ps->cur) && (ps->inflight & (1u << k))) {
+            WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
+            return false;
+        }
+    if (wrapped) ps->pending |= 1u << ps->cur;
+    for (int k = first; k <= last; k++) {
+        if (wrapped || k != ps->cur) {
+            if (k != ps->cur) ps->pending |= 1u << ps->cur;
+            ps->cur = k;
+            /* left since this draw's set-up began and not written for it: every draw that reads it is issued */
+            if ((ps->pending & (1u << k)) && !ps_fence(ps, 1u << k)) { ps_retire("no sync object"); return false; }
+            if (ps->fence[k] && !ps_wait(ps, k)) { ps_retire("a segment's fence failed or never signalled"); return false; }
+        }
+        ps->inflight |= 1u << k;
+    }
+    return true;
+}
+
+static int g_draw_vtx_uploads;   /* vertex uploads made so far for the draw being set up (draw_setup) */
+
+/* append to a streaming buffer, orphaning it when full: *out is the offset of the data. false: nothing was
+ * uploaded and the caller drops its draw (0 is a valid offset, so failure is not an offset) */
+static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n, size_t *out) {
+    if (rrp_guard()) return false;   /* replay never streams (it draws from the frame-owned buffers) */
+    /* larger than the whole buffer: the persistent ring would write past its mapping, the map / subdata paths
+       raise a GL error and leave the old bytes. The callers bound their sizes first; this is the backstop */
+    if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return false; }
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
     if (ps && ps->ptr && n) {
-        /* larger than the whole ring (an index count from a corrupt command list): writing it would run past
-           the mapping. The map / subdata paths fail such an upload with a GL error; here it is dropped */
-        if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return 0; }
-        if (o + n > cap) o = 0;
-        ps_reserve(ps, cap, o, n);
+        bool wrapped = o + n > cap;
+        if (wrapped) o = 0;
+        if (!ps_reserve(ps, cap, o, n, wrapped)) return false;
         memcpy(ps->ptr + o, data, n);
         *off = o + n;
-        return o;
+        *out = o;
+        return true;
     }
     if (g_gl_es && rgl_map_range && n && g_stream_mode != 1) {
         GLbitfield fl = 0x0002 /* MAP_WRITE */ | 0x0020 /* MAP_UNSYNCHRONIZED */ | 0x0004 /* MAP_INVALIDATE_RANGE */;
@@ -4632,7 +4730,8 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
             memcpy(p, data, n);
             if (rgl_unmap(target)) {
                 *off = o + n;
-                return o;
+                *out = o;
+                return true;
             }
             /* GL_FALSE (OpenGL ES 3.2 §6.3.1): the data store became undefined while it was mapped (a display mode
                change...). Re-specify the whole store (orphan) and upload this range again; draws issued earlier from
@@ -4640,9 +4739,13 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
             gl_fault_note();
             WARN_ONCE("GL: glUnmapBuffer reported a corrupted stream buffer: re-specified");
             glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+            /* the new store does not hold the earlier vertex uploads of the draw being set up either: that draw
+               has nothing to read them from and is dropped */
+            if (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads) { *off = 0; return false; }
             glBufferSubData(target, 0, (GLsizeiptr)n, data);
             *off = n;
-            return 0;
+            *out = 0;
+            return true;
         }
     }
     if (o + n > cap) {
@@ -4651,31 +4754,50 @@ static size_t stream(GLenum target, GLuint buf, size_t *off, size_t cap, const v
     }
     glBufferSubData(target, (GLintptr)o, (GLsizeiptr)n, data);
     *off = o + n;
-    return o;
+    *out = o;
+    return true;
 }
 
 static const int ATTR_SIZE[4] = {1, 1, 2, 4};
 static const GLenum ATTR_GL[4] = {GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_FLOAT};
 static const GLenum PRIM_GL[3] = {GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN};
 
-/* T2-2: interleaved vertex arrays (several attributes inside one vertex record, same stride) go up as ONE
+/* The vertex uploads of a draw of nv vertices, planned before anything is uploaded or captured.
+ * T2-2: interleaved vertex arrays (several attributes inside one vertex record, same stride) go up as ONE
  * stream() of the union of their ranges instead of one nearly identical copy each; each attribute's offset is
  * the group's plus its byte distance from the group's first attribute, so the GPU reads exactly the bytes the
  * per-attribute uploads gave it. An attribute joins the group only when that distance is below the stride and a
- * multiple of its component size (the per-attribute offsets were 16-aligned). Returns false - nothing uploaded,
- * the caller does it per attribute - when an attribute is over the size limit (draw_setup then drops the draw at
- * the same attribute as before). */
-static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
+ * multiple of its component size (the per-attribute offsets were 16-aligned). With ALBW_NO_VTX_OPT every
+ * attribute is a group of its own, in attribute order. */
+typedef struct {
+    int n;                                       /* upload groups */
+    struct { uintptr_t base; size_t stride, len; } g[RENDER_MAX_ATTRIBS];   /* first attribute's array, bytes from it */
+    int8_t group[RENDER_MAX_ATTRIBS];            /* attribute -> its group (array attributes only) */
+    int saved;                                   /* uploads the grouping saved */
+    size_t need;                                 /* bytes the uploads take, starting at a 16-aligned offset */
+} VtxPlan;
+
+/* false: an attribute is over the size limit or the uploads together cannot fit one stream buffer. The sizes are
+ * checked in 64-bit arithmetic (the build is 32-bit: nv comes from the command list and (nv - 1) * stride wraps).
+ * need is the sum of the groups' lengths, each rounded up to the 16-byte alignment of the next upload: what the
+ * uploads really take, not one span per attribute - a large interleaved draw is ONE upload and must not be
+ * refused for the size of the copies it does not make. */
+static bool vtx_plan(uint32_t nv, VtxPlan *pl) {
     int ord[RENDER_MAX_ATTRIBS], na = 0;
+    const bool opt = vtx_opt();
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         if (!R.attr[i].array) continue;
         int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        if ((size_t)(nv - 1) * (size_t)stride + (size_t)esz > STREAM_BYTES / 2) return false;
+        if (stride < 0) return false;
+        if ((uint64_t)(nv - 1) * (uint64_t)stride + (uint64_t)esz > STREAM_BYTES / 2) return false;
         int k = na++;   /* insertion sort by address (RENDER_MAX_ATTRIBS entries at most) */
-        while (k > 0 && R.attr[ord[k - 1]].ptr > R.attr[i].ptr) { ord[k] = ord[k - 1]; k--; }
+        while (opt && k > 0 && R.attr[ord[k - 1]].ptr > R.attr[i].ptr) { ord[k] = ord[k - 1]; k--; }
         ord[k] = i;
     }
+    uint64_t need = 0;
+    pl->n = 0;
+    pl->saved = 0;
     for (int g = 0; g < na;) {
         int i0 = ord[g];
         int esz0 = ATTR_SIZE[R.attr[i0].type] * R.attr[i0].count;
@@ -4683,7 +4805,7 @@ static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
         uintptr_t base = R.attr[i0].ptr;
         size_t end = (size_t)(nv - 1) * stride + (size_t)esz0;   /* bytes from the group's start */
         int m = g + 1;
-        for (; m < na; m++) {
+        for (; opt && m < na; m++) {
             int j = ord[m];
             int esz = ATTR_SIZE[R.attr[j].type] * R.attr[j].count;
             size_t sj = (size_t)(R.attr[j].stride ? R.attr[j].stride : esz);
@@ -4693,19 +4815,25 @@ static bool vtx_upload_coalesced(uint32_t vmin, uint32_t nv, size_t *off) {
             if (ej > STREAM_BYTES / 2) break;
             if (ej > end) end = ej;
         }
-        size_t o = stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
-                          (const uint8_t *)base + (size_t)vmin * stride, end);
-        render_vtx_uploads++;
-        render_vtx_uploads_saved += (unsigned long)(m - g - 1);
-        for (int k = g; k < m; k++) off[ord[k]] = o + (size_t)(R.attr[ord[k]].ptr - base);
+        pl->g[pl->n].base = base;
+        pl->g[pl->n].stride = stride;
+        pl->g[pl->n].len = end;
+        for (int k = g; k < m; k++) pl->group[ord[k]] = (int8_t)pl->n;
+        pl->n++;
+        pl->saved += m - g - 1;
+        need += ((uint64_t)end + 15) & ~(uint64_t)15;
         g = m;
     }
+    if (need > STREAM_BYTES) return false;
+    pl->need = (size_t)need;
     return true;
 }
 
 static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
+    VtxPlan pl;
+    if (!vtx_plan(vmax - vmin + 1, &pl)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
     bool cap = interp_capturing();
     if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
@@ -4723,9 +4851,20 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
         rcap_draw_vertices(vmin, vmax - vmin + 1);
     }
     bind_vao(R.vao);
-    uint32_t nv = vmax - vmin + 1;
-    size_t coff[RENDER_MAX_ATTRIBS];
-    bool coalesced = vtx_opt() && vtx_upload_coalesced(vmin, nv, coff);
+    ps_draw_begin();
+    /* a wrap discards the buffer (map / glBufferSubData paths) or re-enters segments (persistent ring), so it must
+       not fall between two uploads of one draw: when the draw does not fit before the end, the first upload wraps */
+    if (((R.vbo_off + 15) & ~(size_t)15) + pl.need > STREAM_BYTES) R.vbo_off = STREAM_BYTES;
+    size_t goff[RENDER_MAX_ATTRIBS];
+    g_draw_vtx_uploads = 0;
+    for (int g = 0; g < pl.n; g++) {
+        if (!stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
+                    (const uint8_t *)pl.g[g].base + (size_t)vmin * pl.g[g].stride, pl.g[g].len, &goff[g]))
+            return false;   /* a failed upload: nothing to draw from */
+        g_draw_vtx_uploads++;
+        render_vtx_uploads++;
+    }
+    render_vtx_uploads_saved += (unsigned long)pl.saved;
     for (int i = 0; i < RENDER_MAX_ATTRIBS; i++) {
         uint16_t bit = (uint16_t)(1u << i);
         if (!R.attr[i].array) {
@@ -4743,12 +4882,7 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
         }
         int esz = ATTR_SIZE[R.attr[i].type] * R.attr[i].count;
         int stride = R.attr[i].stride ? R.attr[i].stride : esz;
-        size_t n = (size_t)(nv - 1) * (size_t)stride + (size_t)esz;
-        if (n > STREAM_BYTES / 2) { WARN_ONCE("vertex range too large (%zu bytes)", n); return false; }
-        size_t o = coalesced ? coff[i]
-                             : stream(GL_ARRAY_BUFFER, R.vbo, &R.vbo_off, STREAM_BYTES,
-                                      (const uint8_t *)R.attr[i].ptr + (size_t)vmin * (size_t)stride, n);
-        if (!coalesced) render_vtx_uploads++;
+        size_t o = goff[pl.group[i]] + (size_t)(R.attr[i].ptr - pl.g[pl.group[i]].base);
         glVertexAttribPointer((GLuint)i, R.attr[i].count, ATTR_GL[R.attr[i].type], GL_FALSE, stride,
                               (const void *)(uintptr_t)o);
         if (!g_gl_rvao_enabled_valid || !(g_gl_rvao_enabled & bit)) {
@@ -4909,6 +5043,13 @@ void render_draw(int prim, uint32_t first, uint32_t count) {
 void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t count) {
     if (!count || !indices || !render_ready()) return;
     lock();
+    /* more indices than the index stream buffer holds (a count from a corrupt command list): dropped here, before
+       the indices are read - the scan below and the capture's copy would run count entries into the input */
+    if (count > (STREAM_BYTES / 4) / (index_u16 ? 2u : 1u)) {
+        WARN_ONCE("indexed draw of %u indices is larger than the index stream buffer (dropped)", count);
+        unlock();
+        return;
+    }
     uint32_t mn = 0xFFFFFFFFu, mx = 0;
     if (vtx_opt()) idx_scan(indices, index_u16, count, &mn, &mx);   /* T2-2: branchless scan */
     else
@@ -4929,6 +5070,10 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
     }
     if (rrp_guard()) { unlock(); return; }
     bool ok = draw_setup(mn, mx);
+    /* the indices go up before the draw is captured: a failed upload drops the draw, captured or not */
+    size_t ibo_o = 0;
+    if (ok && !stream(GL_ELEMENT_ARRAY_BUFFER, R.ibo, &R.ibo_off, STREAM_BYTES / 4, indices,
+                      (size_t)count * (index_u16 ? 2 : 1), &ibo_o)) ok = false;
     if (!ok) g_cap_pending = false;
     if (ok && g_cap_pending) {
         if (dumping()) { g_cap_pending = false; interp_cap_fail(INTERP_FB_UNCAPTURED_DRAW); }
@@ -4948,8 +5093,7 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
         }
     }
     if (ok) {
-        size_t isz = (size_t)count * (index_u16 ? 2 : 1);
-        size_t o = stream(GL_ELEMENT_ARRAY_BUFFER, R.ibo, &R.ibo_off, STREAM_BYTES / 4, indices, isz);
+        size_t o = ibo_o;
         uint8_t *before = NULL;
         bool dmp = dumping();
         if (dmp) { dump_read(&before); bind_vao(R.vao); }

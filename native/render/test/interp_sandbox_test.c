@@ -141,7 +141,11 @@ typedef struct {
     int bound_once;          /* bound at least once (a fresh name's first bind is the rejectable one) */
 } MTex;
 typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; } MFbo;
-typedef struct { int alive, replay; uint8_t *b; size_t n; int bound_once; } MBuf;
+typedef struct {
+    int alive, replay; uint8_t *b; size_t n; int bound_once;
+    int immutable;   /* glBufferStorageEXT: the store cannot be re-specified (glBufferData: GL_INVALID_OPERATION) */
+    int pmap;        /* mapped persistently: the pointer handed out is b itself */
+} MBuf;
 typedef struct {
     int en[16]; GLuint buf[16]; size_t off[16]; GLsizei stride[16]; GLint cnt[16]; GLenum type[16];
     GLuint ebo;
@@ -333,11 +337,16 @@ static void mk_glDepthFunc(GLenum f) { G.depth_func = f; }
 static void mk_glDepthMask(GLboolean m) { G.depth_mask = m; }
 static const GLubyte *mk_glGetString(GLenum n) { U(n); return (const GLubyte *)"3.3.0 Mock"; }
 static GLenum mk_glGetError(void) { GLenum e = g_gl_error; g_gl_error = 0; return e; }
+static int g_mock_buffer_storage;   /* the mock exports GL_EXT_buffer_storage (glBufferStorageEXT, persistent maps) */
+static const GLubyte *mk_GetStringi(GLenum n, GLuint i) {
+    return g_mock_buffer_storage && n == 0x1F03 && i == 0 ? (const GLubyte *)"GL_EXT_buffer_storage" : NULL;
+}
 static int g_force_tex2d_query_zero;   /* revert probe: GL_TEXTURE_BINDING_2D always answers 0 */
 static void mk_glGetIntegerv(GLenum p, GLint *v) {
     if (!v) return;
     switch (p) {
     case 0x0D33: *v = g_max_tex; break;
+    case 0x821D: *v = g_mock_buffer_storage ? 1 : 0; break;   /* GL_NUM_EXTENSIONS */
     case 0x84E0: *v = (GLint)(0x84C0 + G.unit); break;
     case 0x8069: *v = g_force_tex2d_query_zero ? 0 : (GLint)G.t2d[G.unit & 7]; break;
     case 0x8514: *v = (GLint)G.tcube[G.unit & 7]; break;
@@ -528,9 +537,13 @@ static void mk_glGenBuffers(GLsizei n, GLuint *ids) {
         ids[i] = b;
     }
 }
+static void ps_forget_buf(GLuint b);
 static void mk_glDeleteBuffers(GLsizei n, const GLuint *ids) {
     for (GLsizei i = 0; i < n; i++)
-        if (ids[i] && ids[i] < MAXN) { free(g_buf[ids[i]].b); g_buf[ids[i]].b = NULL; g_buf[ids[i]].alive = 0; }
+        if (ids[i] && ids[i] < MAXN) {
+            ps_forget_buf(ids[i]);   /* GL keeps a deleted buffer's store until the draws reading it are done */
+            free(g_buf[ids[i]].b); g_buf[ids[i]].b = NULL; g_buf[ids[i]].alive = 0; g_buf[ids[i]].immutable = g_buf[ids[i]].pmap = 0;
+        }
 }
 /* GL_ELEMENT_ARRAY_BUFFER is VAO state: desktop GL 3.3 core has no default VAO (an error with VAO 0); GLES has
    one (VAO 0 is a real object there) */
@@ -553,6 +566,7 @@ static void mk_glBindBuffer(GLenum t, GLuint b) {
 static void note_write_buf(GLuint b) {
     if (in_replay()) { if (g_buf[b].replay) g_replay_writes++; else g_live_writes++; }
 }
+static unsigned g_immutable_respecs;   /* glBufferData on an immutable store (must stay 0) */
 static void mk_glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) {
     U(u);
     GLuint *p = buf_binding(t);
@@ -560,11 +574,24 @@ static void mk_glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) {
     if (t == 0x8F37 && g_inject_upload_oom) { g_inject_upload_oom = 0; g_gl_error = 0x0505; return; }
     if (t == 0x8F37) g_copy_write_specs++;
     MBuf *m = &g_buf[*p];
+    if (m->immutable) { g_immutable_respecs++; g_gl_error = 0x0502; return; }
     note_write_buf(*p);
     free(m->b);
     m->n = (size_t)s;
     m->b = calloc(1, m->n ? m->n : 1);
     if (d) memcpy(m->b, d, m->n);
+}
+/* GL_EXT_buffer_storage: an immutable store */
+static void mk_BufferStorageEXT(GLenum t, GLsizeiptr s, const void *d, GLbitfield fl) {
+    U(fl);
+    GLuint *p = buf_binding(t);
+    if (!p || !*p || *p >= MAXN || g_buf[*p].immutable) { g_gl_error = 0x0502; return; }
+    MBuf *m = &g_buf[*p];
+    free(m->b);
+    m->n = (size_t)s;
+    m->b = calloc(1, m->n ? m->n : 1);
+    if (d) memcpy(m->b, d, m->n);
+    m->immutable = 1;
 }
 static void mk_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d) {
     GLuint *p = buf_binding(t);
@@ -577,25 +604,35 @@ static void mk_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d
 }
 /* buffer mapping (the GLES stream path). Fault injection: the next glUnmapBuffer reports GL_FALSE (the data store
    became undefined while mapped: OpenGL ES 3.2 §6.3.1) - the store's whole content is garbage afterwards */
-static int g_inject_unmap_false;
+static int g_inject_unmap_false;   /* n: the n-th glUnmapBuffer from now (1 = the next) */
 static struct { GLenum target; GLuint buf; size_t off, n; uint8_t *p; } g_map;
 static unsigned g_unmaps;
 static void *mk_MapBufferRange(GLenum t, GLintptr o, GLsizeiptr n, GLbitfield a) {
     GLuint *b = buf_binding(t);
     if (!b || !*b || *b >= MAXN || g_map.p || (size_t)o + (size_t)n > g_buf[*b].n) { g_gl_error = 0x0502; return NULL; }
+    if (a & 0x0040) {   /* MAP_PERSISTENT: immutable stores only; the client writes the store itself until it unmaps */
+        if (!g_buf[*b].immutable || g_buf[*b].pmap) { g_gl_error = 0x0502; return NULL; }
+        g_buf[*b].pmap = 1;
+        return g_buf[*b].b + o;
+    }
     if (a & 0x0008) memset(g_buf[*b].b, 0xCD, g_buf[*b].n);   /* INVALIDATE_BUFFER: undefined */
     g_map.target = t; g_map.buf = *b; g_map.off = (size_t)o; g_map.n = (size_t)n;
     g_map.p = malloc((size_t)n ? (size_t)n : 1);
     return g_map.p;
 }
 static GLboolean mk_UnmapBuffer(GLenum t) {
-    U(t);
+    GLuint *pb = buf_binding(t);
+    if (pb && *pb && *pb < MAXN && g_buf[*pb].pmap) {
+        g_buf[*pb].pmap = 0;
+        if (g_inject_unmap_false && !--g_inject_unmap_false) return 0;   /* the store was lost while mapped */
+        return 1;
+    }
     if (!g_map.p) { g_gl_error = 0x0502; return 0; }
     MBuf *m = &g_buf[g_map.buf];
     note_write_buf(g_map.buf);
     g_unmaps++;
     GLboolean ok = 1;
-    if (g_inject_unmap_false) { g_inject_unmap_false = 0; memset(m->b, 0xEE, m->n); ok = 0; }
+    if (g_inject_unmap_false && !--g_inject_unmap_false) { memset(m->b, 0xEE, m->n); ok = 0; }
     else memcpy(m->b + g_map.off, g_map.p, g_map.n);
     free(g_map.p);
     g_map.p = NULL;
@@ -871,8 +908,10 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
     }
     return h;
 }
+static uint64_t g_last_dg;   /* the last draw's digest (what it read: state, textures, vertices, indices) */
 static void do_draw(uint64_t dg) {
     GLuint f = G.draw_fbo;
+    g_last_dg = dg;
     /* desktop core: an enabled array's current generic value is undefined after the draw. Modelled for replay draws
        only (what the replay saves must not depend on it); canonical's attribute-value shadow is outside this gate */
     if (in_replay() && !g_gl_es)
@@ -887,17 +926,101 @@ static void do_draw(uint64_t dg) {
     g_draw_trace = h_mix(h_mix(g_draw_trace, dg), g_fbo[f].color ? tex_content(g_fbo[f].color) : 0);
     if (!in_replay()) { g_canon_trace = h_mix(h_mix(g_canon_trace, dg), g_fbo[f].color ? tex_content(g_fbo[f].color) : 0); g_canon_draws++; }
 }
+/* ---- persistent stream ring oracle (GL_EXT_buffer_storage; render.c PStream). The GPU reads a draw's vertex and
+   index bytes some time after the draw is issued, so a persistently mapped range must stay as it was at the draw
+   until a fence created AFTER that draw has been waited for successfully. Every draw from an immutable buffer
+   records the ranges it fetches (with a hash); a successful glClientWaitSync completes the draws issued before its
+   fence; a recorded range found changed while its draw is still pending is a race (g_ps_races). */
+static int g_ps_lag;                /* a slow GPU: fences signal on a blocking wait that flushes, never on a poll */
+static int g_ps_stuck;              /* fences never signal: every wait is TIMEOUT_EXPIRED */
+static int g_inject_wait_failed;    /* the next glClientWaitSync: GL_WAIT_FAILED (and GL_INVALID_VALUE) */
+static unsigned g_ps_races, g_ps_seq, g_ps_timeouts, g_ps_runaway, g_ps_blocking_waits;
+typedef struct { GLuint buf; size_t off, n; uint64_t h; unsigned seq; } PsRead;
+static PsRead *g_ps_rd;
+static size_t g_ps_nrd, g_ps_caprd;
+static unsigned *g_fence_seq;       /* by fence id: the draws issued when it was created */
+static size_t g_fence_seq_cap;
+static void ps_check(void) {
+    for (size_t i = 0; i < g_ps_nrd;) {
+        const PsRead *r = &g_ps_rd[i];
+        const MBuf *b = &g_buf[r->buf];
+        if (b->alive && b->b && r->off + r->n <= b->n && h_bytes(1, b->b + r->off, r->n) == r->h) { i++; continue; }
+        g_ps_races++;
+        g_ps_rd[i] = g_ps_rd[--g_ps_nrd];
+    }
+}
+static void ps_forget_buf(GLuint b) {
+    ps_check();
+    for (size_t i = 0; i < g_ps_nrd;)
+        if (g_ps_rd[i].buf == b) g_ps_rd[i] = g_ps_rd[--g_ps_nrd];
+        else i++;
+}
+static void ps_complete(uintptr_t fence) {   /* the fence signalled: every draw issued before it is done */
+    if (!fence || fence >= g_fence_seq_cap) return;
+    ps_check();
+    unsigned upto = g_fence_seq[fence];
+    for (size_t i = 0; i < g_ps_nrd;)
+        if (g_ps_rd[i].seq <= upto) g_ps_rd[i] = g_ps_rd[--g_ps_nrd];
+        else i++;
+}
+static void ps_note(GLuint buf, size_t off, size_t n) {
+    if (!buf || buf >= MAXN || !g_buf[buf].immutable || !g_buf[buf].b || !n || off + n > g_buf[buf].n) return;
+    if (g_ps_nrd == g_ps_caprd) {
+        g_ps_caprd = g_ps_caprd ? 2 * g_ps_caprd : 64;
+        g_ps_rd = realloc(g_ps_rd, g_ps_caprd * sizeof *g_ps_rd);
+        if (!g_ps_rd) abort();
+    }
+    g_ps_rd[g_ps_nrd++] = (PsRead){buf, off, n, h_bytes(1, g_buf[buf].b + off, n), g_ps_seq};
+}
+static void ps_note_draw(GLsizei count, int indexed, GLenum itype, size_t ioff, GLint base, GLint first) {
+    static const int tsz[] = {1, 1, 2, 2, 4, 4, 4};
+    if (!g_mock_buffer_storage || count <= 0) return;
+    ps_check();
+    g_ps_seq++;
+    const MVao *v = &g_vao[G.vao];
+    int64_t lo = first, hi = (int64_t)first + count - 1;
+    if (indexed) {
+        const MBuf *eb = &g_buf[v->ebo];
+        size_t isz = itype == GL_UNSIGNED_SHORT ? 2 : 1;
+        if (!eb->b || ioff + (size_t)count * isz > eb->n) return;
+        ps_note(v->ebo, ioff, (size_t)count * isz);
+        lo = INT64_MAX; hi = INT64_MIN;
+        for (GLsizei k = 0; k < count; k++) {
+            size_t o = ioff + (size_t)k * isz;
+            int64_t ix = (int64_t)(isz == 2 ? (uint32_t)(eb->b[o] | eb->b[o + 1] << 8) : eb->b[o]) + base;
+            if (ix < lo) lo = ix;
+            if (ix > hi) hi = ix;
+        }
+    }
+    if (lo < 0) return;
+    for (int i = 0; i < 12; i++) {
+        if (!v->en[i]) continue;
+        GLenum t = v->type[i];
+        size_t es = (size_t)((t >= 0x1400 && t <= 0x1406 ? tsz[t - 0x1400] : 4) * v->cnt[i]);
+        size_t st = v->stride[i] ? (size_t)v->stride[i] : es;
+        ps_note(v->buf[i], v->off[i] + (size_t)lo * st, (size_t)(hi - lo) * st + es);
+    }
+}
 static int draw_rejected(void) {   /* g_inject_draw_err = n: the n-th draw from now is rejected */
     if (!g_inject_draw_err || --g_inject_draw_err) return 0;
     g_gl_error = 0x0502;
     return 1;
 }
-static void mk_glDrawArrays(GLenum m, GLint first, GLsizei c) { if (!draw_rejected()) do_draw(draw_digest(m, c, 0, 0, 0, 0, first)); }
+static void mk_glDrawArrays(GLenum m, GLint first, GLsizei c) {
+    if (draw_rejected()) return;
+    if (c > (1 << 26)) { g_draws++; return; }   /* an absurd count: issued (counted), not worth digesting */
+    ps_note_draw(c, 0, 0, 0, 0, first);
+    do_draw(draw_digest(m, c, 0, 0, 0, 0, first));
+}
 static void mk_glDrawElements(GLenum m, GLsizei c, GLenum t, const void *i) {
-    if (!draw_rejected()) do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, 0, 0));
+    if (draw_rejected()) return;
+    ps_note_draw(c, 1, t, (size_t)(uintptr_t)i, 0, 0);
+    do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, 0, 0));
 }
 static void mk_DrawElementsBaseVertex(GLenum m, GLsizei c, GLenum t, const void *i, GLint b) {
-    if (!draw_rejected()) do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, b, 0));
+    if (draw_rejected()) return;
+    ps_note_draw(c, 1, t, (size_t)(uintptr_t)i, b, 0);
+    do_draw(draw_digest(m, c, 1, t, (size_t)(uintptr_t)i, b, 0));
 }
 
 /* ---- the rest of the fixed-function state */
@@ -956,11 +1079,32 @@ static void *mk_FenceSync(GLenum c, GLbitfield f) {
     U(c); U(f);
     if (g_inject_fence_err) { g_inject_fence_err = 0; g_gl_error = 0x0505; return NULL; }
     g_fences++;
+    if (g_fences >= g_fence_seq_cap) {
+        g_fence_seq_cap = g_fence_seq_cap ? 2 * g_fence_seq_cap : 256;
+        g_fence_seq = realloc(g_fence_seq, g_fence_seq_cap * sizeof *g_fence_seq);
+        if (!g_fence_seq) abort();
+    }
+    g_fence_seq[g_fences] = g_ps_seq;
     return (void *)(uintptr_t)g_fences;
 }
 static GLenum mk_ClientWaitSync(void *s, GLbitfield f, uint64_t t) {
-    U(f); U(t);
-    return g_fence_signaled || (uintptr_t)s <= g_fence_upto ? 0x911A : 0x911B;
+    if (g_inject_wait_failed) { g_inject_wait_failed = 0; g_gl_error = 0x0501; return 0x911D; }
+    if (t) g_ps_blocking_waits++;
+    if (g_ps_stuck) {
+        /* a caller that waits for ever is stopped here (reported: g_ps_runaway) so the test ends */
+        if (++g_ps_timeouts > 64) { g_ps_runaway = 1; return 0x911C; }
+        return 0x911B;
+    }
+    if (g_ps_lag) {
+        /* the fence is still in the client's command queue: only a wait that flushes (GL_SYNC_FLUSH_COMMANDS_BIT)
+           gets it to the GPU - a blocking wait without the bit times out (Codex round 2, finding 6) */
+        if (!t || !(f & 0x00000001)) return 0x911B;
+        ps_complete((uintptr_t)s);
+        return 0x911C;
+    }
+    if (!g_fence_signaled && (uintptr_t)s > g_fence_upto) return 0x911B;
+    ps_complete((uintptr_t)s);
+    return 0x911A;
 }
 static void mk_DeleteSync(void *s) { U(s); }
 static void mk_GenQueries(GLsizei n, GLuint *ids) { for (GLsizei i = 0; i < n; i++) ids[i] = new_name(); }
@@ -999,7 +1143,7 @@ VoidFn SDL_GL_GetProcAddress(const char *name) {
     PROC(BeginQuery) PROC(EndQuery) PROC(GetQueryiv) PROC(GetQueryObjectuiv) PROC(GetQueryObjectui64v) PROC(ReadBuffer)
     PROC(DepthRangef) PROC(GenSamplers) PROC(BindSampler) PROC(SamplerParameteri) PROC(SamplerParameterf)
     PROC(SamplerParameterfv) PROC(GetTexParameteriv) PROC(MapBufferRange) PROC(UnmapBuffer)
-    PROC(GetVertexAttribfv)
+    PROC(GetVertexAttribfv) PROC(GetStringi) PROC(BufferStorageEXT)
 #undef PROC
 #define PROC2(n) if (!strcmp(name, #n)) return (VoidFn)mk_##n;
     PROC2(glUniform1iv) PROC2(glUniform4iv) PROC2(glUniform2i) PROC2(glUniform3f) PROC2(glUniform4f)
@@ -3750,6 +3894,12 @@ static void test_perf(void) {
 }
 
 static char g_cache_paths[2][128];
+static void ps_case(void (*fn)(void), const char *name);
+static void oversized_index_case(void);
+static void midraw_wrap_case(void);
+static void huge_count_case(void);
+static void interleaved_big_case(void);
+static void unmap_false_midraw_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
        drain), in fresh per-process files */
@@ -3843,6 +3993,11 @@ static int run_suite(void) {
     test_rc2_rtt_no_tex();
     test_rc2_dump_no_fbo();
     test_perf();
+    ps_case(oversized_index_case, "oversized indexed draw");   /* forks */
+    ps_case(midraw_wrap_case, "stream wrap inside a draw");
+    ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(interleaved_big_case, "a large interleaved draw is one upload");   /* the desktop default path too */
+    ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
@@ -3861,9 +4016,415 @@ static int run_suite(void) {
     return 0;
 }
 
-int main(void) {
-    /* the GLES profile in a child (renderer statics start clean), then desktop core here */
+/* ================================================================== persistent stream ring
+ * GLES with GL_EXT_buffer_storage and ALBW_STREAM=persist (the Android default): render.c maps the vertex / index
+ * stream buffers once and writes a ring of fenced segments. Checked by the mock's oracle (ps_note_draw / ps_check):
+ * no mapped byte an issued draw still reads is ever rewritten before a fence created after that draw signalled. */
+
+static void ps_target(void) {
+    render_fill(g_bot, sizeof g_bot, 0x203040FFu, 32);
+    render_set_target((uintptr_t)g_bot, RFMT_RGBA8, 0, 0, TOP_W, 320);
+    render_set_viewport(0, 0, TOP_W, 320);
+    render_set_program(RPROG_GR_DEFAULT);
+    render_set_texconfig(0, 0);
+    geometry();
+}
+static unsigned ps_mapped(void) {   /* buffers mapped persistently right now */
+    unsigned n = 0;
+    for (GLuint b = 1; b < g_next_id && b < MAXN; b++) n += g_buf[b].alive && g_buf[b].pmap;
+    return n;
+}
+/* each case in its own process: the ring starts empty, a retired ring stays retired */
+static void ps_case(void (*fn)(void), const char *name) {
     fflush(stdout); fflush(stderr);
+    pid_t pid = fork();
+    if (pid == 0) {
+        g_failures = 0;
+        fn();
+        fflush(stdout); fflush(stderr);
+        _exit(g_failures ? 1 : 0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (pid < 0 || !WIFEXITED(st) || WEXITSTATUS(st)) {
+        fprintf(stderr, "FAIL case (own process): %s%s\n", name, pid > 0 && WIFSIGNALED(st) ? " (crashed)" : "");
+        g_failures++;
+    }
+}
+
+/* the ring is in use: both stream buffers mapped once, uploads are plain writes (no map / unmap pair, no store
+   re-specified), every draw is issued and nothing races on a GPU that keeps up */
+static void pst_basic(void) {
+    CHECK(ps_mapped() == 2);
+    unsigned d0 = g_draws, u0 = g_unmaps;
+    for (int f = 0; f < 3; f++) {
+        ps_target();
+        render_draw(RPRIM_STRIP, 0, 4);
+        render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+        render_draw(RPRIM_TRIANGLES, 1, 3);
+        render_frame_end();
+    }
+    CHECK(g_draws == d0 + 9);
+    CHECK(g_unmaps == u0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_ps_races == 0);
+    CHECK(g_ps_blocking_waits == 0 && !g_ps_runaway);
+    CHECK(g_immutable_respecs == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* #126 review, finding 4: an indexed draw whose indices cannot fit the index stream buffer is dropped before its
+   indices are read - nothing is drawn from the stale indices at offset 0, the index memory is never scanned. Every
+   profile (the map / glBufferSubData paths drew from stale data too) */
+static void oversized_index_case(void) {
+    size_t cap = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4, the index stream buffer */
+    uint8_t *big = malloc(cap + 16);
+    if (!big) abort();
+    for (size_t i = 0; i < cap + 16; i++) big[i] = (uint8_t)(i & 3);
+    ps_target();
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    unsigned d0 = g_draws;
+    render_draw_indexed(RPRIM_TRIANGLES, big, 0, (uint32_t)cap + 3);       /* u8: one triangle too many */
+    CHECK(g_draws == d0);
+    render_draw_indexed(RPRIM_TRIANGLES, big, 1, (uint32_t)(cap / 2) + 3); /* u16: the same */
+    CHECK(g_draws == d0);
+    /* a count from a corrupt command list: the indices are one readable page, then nothing */
+    size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    uint8_t *m = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m + pg, pg, PROT_NONE)) abort();
+    render_draw_indexed(RPRIM_TRIANGLES, m, 1, 0x7FFFFFF0u);
+    CHECK(g_draws == d0);
+    munmap(m, 2 * pg);
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);   /* the next draw is unaffected */
+    CHECK(g_draws == d0 + 1);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+    free(big);
+}
+
+/* big vertex arrays for laps of the 8 MiB vertex ring (4 segments of 2 MiB): three attributes far apart in one
+   block - three upload groups a draw - whose bytes differ from vertex to vertex, so a rewrite with other vertices
+   changes what an earlier draw's range hashes to */
+#define PS_NV 262144u
+static float *g_ps_big;
+static void ps_big_geometry(void) {
+    const size_t nv = PS_NV + 16;
+    if (!g_ps_big) {
+        g_ps_big = malloc(nv * 9 * sizeof(float));
+        if (!g_ps_big) abort();
+        for (size_t i = 0; i < nv * 9; i++) g_ps_big[i] = (float)(i % 9973) * 0.25f + 1.0f;
+    }
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 3, 12);
+    render_set_attrib(1, g_ps_big + nv * 3, RATTR_FLOAT, 4, 16);
+    render_set_attrib(2, g_ps_big + nv * 7, RATTR_FLOAT, 2, 8);
+}
+static void ps_small_draw(void) {
+    geometry();
+    render_draw(RPRIM_STRIP, 0, 4);
+}
+
+/* #126 review, finding 1: a draw with several upload groups whose first group straddles two segments. The segment
+   it left must be fenced after that draw is issued, not at the draw's next upload: on the next lap the writer waits
+   for that fence and then rewrites the segment, which the draw may still be reading if the fence predates it */
+static void pst_multi_group_straddle(void) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* D1: 2.16 MB (segments 0-1), then 2.88 MB and 1.44 MB */
+    ps_small_draw();                           /* D2 */
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 3, 180000);   /* D3: wraps, rewrites segments 0 and 1 with other vertices */
+    ps_small_draw();                           /* D4 (the oracle looks at what D1..D3 still read) */
+    CHECK(g_draws == d0 + 4);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+}
+
+/* ... and a draw whose own uploads lap the ring (3 + 4 + 2 MiB into 8) cannot be issued: its last group would
+   overwrite its first, which no fence can wait for. It is dropped; the ring goes on */
+static void pst_draw_larger_than_ring(void) {
+    g_ps_lag = 1;
+    ps_target();
+    ps_small_draw();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);
+    CHECK(g_draws == d0);
+    ps_small_draw();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 5, 180000);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 3);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+}
+
+/* #126 review, finding 2: an upload exactly the size of the index ring (2 MiB) wraps to offset 0 while the writer
+   is still in segment 0, where an issued draw's indices sit. The wrapped range covers the writer's own segment:
+   it needs a fence after that draw and a wait like any other segment */
+static void pst_full_ring_index_wrap(void) {
+    const uint32_t n = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4 */
+    uint8_t *idx = malloc(n);
+    if (!idx) abort();
+    uint8_t *idx2 = malloc(n);   /* other bytes: I3 rewriting I2's range changes what I2 reads */
+    if (!idx2) abort();
+    for (uint32_t i = 0; i < n; i++) { idx[i] = (uint8_t)(3 - (i & 3)); idx2[i] = (uint8_t)((i + 1) & 3); }
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);   /* I1: 12 bytes at offset 0 */
+    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n - 1);   /* I2: the whole ring but one byte... */
+    render_draw_indexed(RPRIM_TRIANGLES, idx2, 0, n);      /* I3: ... and the whole ring, over I2's indices */
+    ps_small_draw();
+    CHECK(g_draws == d0 + 4);
+    CHECK(g_ps_races == 0);
+    CHECK(ps_mapped() == 2);
+    CHECK(g_gl_error == 0);
+    free(idx);
+    free(idx2);
+}
+
+/* #126 review, finding 3: only a fence that signalled (ALREADY_SIGNALED / CONDITION_SATISFIED) lets the writer
+   back into a segment. No sync object, GL_WAIT_FAILED or a fence that never signals within a bounded wait give
+   persistent streaming up: both rings are unmapped and replaced by map-per-upload buffers, nothing is written
+   into the old segment, and drawing goes on. how: 0 null fence, 1 GL_WAIT_FAILED, 2 a fence that never signals */
+static unsigned ps_dead_arrays(void) {   /* enabled attribute arrays whose buffer is deleted, over every live VAO */
+    unsigned n = 0;
+    for (GLuint v = 1; v < g_next_id && v < MAXN; v++)
+        for (int i = 0; g_vao[v].alive && i < 16; i++)
+            n += g_vao[v].en[i] && g_vao[v].buf[i] && !g_buf[g_vao[v].buf[i]].alive;
+    return n;
+}
+static void ps_sync_failure(int how) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws, u0 = g_unmaps;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* D1: segments 0..3 */
+    if (how == 0) g_inject_fence_err = 1;      /* the fence of a segment D1 reads: no sync object */
+    ps_small_draw();                           /* D2 */
+    if (how == 1) g_inject_wait_failed = 1;
+    /* how 2 with a capture window open and the old store lost while it was mapped (glUnmapBuffer GL_FALSE): the
+       draws issued from it may have read anything, so the window must hear of it (Codex 7) */
+    if (how == 2) { g_ps_stuck = 1; g_inject_unmap_false = 1; g_gl_err_window = 1; g_gl_err_seen = 0; }
+    ps_big_geometry();
+    /* D3 wraps: its first group (1.98 MB) fits segment 0, which D1 still reads, and is written before any other
+       segment's fence is waited for */
+    render_draw(RPRIM_TRIANGLES, 3, 165000);
+    g_ps_stuck = 0;
+    if (how == 2) { CHECK(g_gl_err_seen == 1); g_gl_err_window = 0; g_gl_err_seen = 0; }
+    /* the draw being set up was dropped: the stream VAO, which scan-out draws with next, has no enabled array
+       left on a deleted buffer (Codex 2) */
+    CHECK(ps_dead_arrays() == 0);
+    ps_small_draw();
+    ps_big_geometry();
+    for (int i = 0; i < 4; i++) render_draw(RPRIM_TRIANGLES, 5 + (uint32_t)i, 180000);   /* laps of the new buffer */
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    ps_small_draw();
+    CHECK(g_ps_races == 0);                    /* D1's bytes were never rewritten under it */
+    CHECK(!g_ps_runaway);                      /* the wait is bounded */
+    CHECK(g_ps_blocking_waits <= 8);
+    CHECK(ps_mapped() == 0);                   /* persistent streaming retired ... */
+    CHECK(g_unmaps > u0);                      /* ... for the map-per-upload path */
+    CHECK(g_draws >= d0 + 9 && g_draws <= d0 + 10);   /* only the draw being set up at the failure may be dropped */
+    CHECK(g_immutable_respecs == 0);
+    CHECK(g_gl_error == 0);                    /* the failure's GL error is taken, not left for the next bracket */
+}
+static void pst_null_fence(void) { ps_sync_failure(0); }
+static void pst_wait_failed(void) { ps_sync_failure(1); }
+static void pst_stuck_fence(void) { ps_sync_failure(2); }
+
+/* #126 review, findings 5 and 6: render_env reads each switch once per process (host side: never part of a save
+   state) - a later change of the environment is not seen, an unset switch is NULL */
+static void test_render_env(void) {
+    setenv("ALBW_H3D_MATSEL", "first", 1);
+    unsetenv("ALBW_SKEL_TRAP");
+    const char *v = render_env(RENV_H3D_MATSEL);
+    CHECK(v && !strcmp(v, "first"));
+    CHECK(render_env(RENV_SKEL_TRAP) == NULL);
+    unsetenv("ALBW_H3D_MATSEL");
+    setenv("ALBW_SKEL_TRAP", "1", 1);
+    CHECK(render_env(RENV_H3D_MATSEL) == v);
+    CHECK(render_env(RENV_SKEL_TRAP) == NULL);
+    CHECK(render_env(RENV_COUNT) == NULL);
+    unsetenv("ALBW_SKEL_TRAP");
+}
+
+/* Codex 5: uploads of one draw that fit the ring but would cross its end are not a reason to drop the draw - the
+   writer starts over before the first group instead. Offset 2.0 MB, then 2.16 + 2.88 + 1.44 MB */
+static void pst_fitting_draw_wraps_first(void) {
+    g_ps_lag = 1;
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 55555);    /* 2.0 MB */
+    render_draw(RPRIM_TRIANGLES, 2, 180000);
+    CHECK(g_draws == d0 + 2);
+    uint64_t dg = g_last_dg;
+    render_draw(RPRIM_TRIANGLES, 2, 180000);
+    CHECK(g_last_dg == dg);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex 1 (every profile): the stream buffer wraps between two upload groups of one draw. On the map and
+   glBufferSubData paths a wrap discards the whole store (MAP_INVALIDATE_BUFFER, glBufferData orphan), the draw's
+   first group included, so the wrap has to come before the first group. The same draw issued again reads the
+   same bytes: equal digests */
+static void midraw_wrap_case(void) {
+    ps_target();
+    unsigned d0 = g_draws;
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);   /* 6.48 MB of the 8 MiB */
+    render_draw(RPRIM_TRIANGLES, 7, 100000);   /* 1.2 MB fits the tail, the next 1.6 MB does not */
+    uint64_t dg = g_last_dg;
+    render_draw(RPRIM_TRIANGLES, 7, 100000);
+    CHECK(g_draws == d0 + 3);
+    CHECK(g_last_dg == dg);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex 4 (32-bit builds): a vertex count whose byte spans overflow size_t (2^30 + 1 vertices of 12, 16 and 8
+   bytes: 12, 16 and 8 bytes mod 2^32) passed the size limit, one vertex went up and the draw was issued with the
+   whole count */
+static void huge_count_case(void) {
+    ps_target();
+    ps_small_draw();
+    unsigned d0 = g_draws;
+    render_draw(RPRIM_TRIANGLES, 0, 0x40000001u);
+    CHECK(g_draws == d0);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 1);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex round 2, finding 3: the draw's size is that of the uploads it makes. Three attributes interleaved in one
+   36-byte record go up as ONE group: a draw of 80001 vertices uploads 2.88 MB once and must not be sized as three
+   uploads (8.64 MB, over the 8 MiB buffer) and dropped. And two uploads of exactly 4 MiB fill the buffer exactly */
+extern unsigned long render_vtx_uploads, render_vtx_uploads_saved;
+static void interleaved_big_case(void) {
+    ps_target();
+    ps_big_geometry();
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 3, 36);
+    render_set_attrib(1, g_ps_big + 3, RATTR_FLOAT, 4, 36);
+    render_set_attrib(2, g_ps_big + 7, RATTR_FLOAT, 2, 36);
+    unsigned d0 = g_draws;
+    unsigned long up0 = render_vtx_uploads, sv0 = render_vtx_uploads_saved;
+    render_draw(RPRIM_TRIANGLES, 0, 80001);
+    CHECK(g_draws == d0 + 1);
+    /* ONE upload, really (Codex round 3, finding 5): two of 2.88 MB would fit and be issued as well */
+    CHECK(render_vtx_uploads - up0 == 1 && render_vtx_uploads_saved - sv0 == 2);
+    render_disable_attribs();
+    render_set_attrib(0, g_ps_big, RATTR_FLOAT, 4, 16);                     /* 262144 vertices of 16 bytes: 4 MiB */
+    render_set_attrib(1, g_ps_big + 4 * (PS_NV + 8), RATTR_FLOAT, 4, 16);   /* and 4 MiB elsewhere */
+    render_draw(RPRIM_TRIANGLES, 0, PS_NV);
+    CHECK(g_draws == d0 + 2);
+    CHECK(render_vtx_uploads - up0 == 3 && render_vtx_uploads_saved - sv0 == 2);   /* two uploads, none saved */
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+}
+
+/* Codex round 2, finding 5: the index upload of an indexed draw fails after its vertices are set up (the index
+   ring's fence wait fails, which retires both rings: the vertices just uploaded sat in the deleted vertex ring).
+   The draw must not be issued; the next one streams from the replacement buffers */
+static void pst_index_sync_failure(void) {
+    const uint32_t n = (8u << 20) / 4;   /* render.c: STREAM_BYTES / 4 */
+    uint8_t *idx = malloc(n);
+    if (!idx) abort();
+    for (uint32_t i = 0; i < n; i++) idx[i] = (uint8_t)(i & 3);
+    g_ps_lag = 1;
+    ps_target();
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);     /* I1: 12 bytes at offset 0 */
+    render_draw_indexed(RPRIM_TRIANGLES, idx, 0, n - 1);   /* I2: wraps, every segment of the index ring */
+    CHECK(ps_mapped() == 2);
+    unsigned d0 = g_draws;
+    g_inject_wait_failed = 1;
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);     /* I3: wraps onto segment 0, whose fence wait fails */
+    CHECK(g_inject_wait_failed == 0);
+    CHECK(ps_mapped() == 0);
+    CHECK(g_draws == d0);                                  /* not issued from the replacement buffers */
+    CHECK(ps_dead_arrays() == 0);
+    render_draw_indexed(RPRIM_TRIANGLES, g_idx, 1, 6);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 2);
+    CHECK(g_ps_races == 0);
+    CHECK(g_gl_error == 0);
+    free(idx);
+}
+
+/* Codex round 2, finding 1 (the GLES map path; elsewhere nothing is unmapped and the draw is simply issued):
+   glUnmapBuffer reports GL_FALSE on the SECOND vertex upload of a draw. The recovery re-specifies the whole store,
+   which takes the draw's first upload with it: the draw is dropped, not issued with its first attribute reading
+   the new, empty store */
+static void unmap_false_midraw_case(void) {
+    ps_target();
+    ps_small_draw();   /* three arrays with three strides: three uploads */
+    uint64_t dg = g_last_dg;
+    unsigned d0 = g_draws, u0 = g_unmaps;
+    g_inject_unmap_false = 2;
+    ps_small_draw();
+    unsigned issued = g_unmaps > u0 ? 0 : 1;   /* this profile maps per upload: the draw lost its first upload */
+    if (!issued) CHECK(g_inject_unmap_false == 0);
+    g_inject_unmap_false = 0;
+    CHECK(g_draws == d0 + issued);
+    ps_small_draw();
+    CHECK(g_draws == d0 + issued + 1);
+    CHECK(g_last_dg == dg);
+    CHECK(g_gl_error == 0);
+}
+
+static int run_persist_suite(void) {
+    setenv("ALBW_STREAM", "persist", 1);
+    setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
+    setenv("ALBW_NO_PREWARM", "1", 1);
+    unsetenv("ALBW_INTERP");
+    unsetenv("ALBW_NO_VTX_OPT");
+    g_gl_es = 1;
+    g_mock_buffer_storage = 1;
+    init_mock_gl();
+    CHECK(render_ready() == 1);
+    test_render_env();
+    ps_case(pst_basic, "basic");
+    ps_case(oversized_index_case, "oversized indexed draw");
+    ps_case(pst_multi_group_straddle, "multi-group straddle");
+    ps_case(pst_draw_larger_than_ring, "draw larger than the ring");
+    ps_case(pst_full_ring_index_wrap, "full-ring index wrap");
+    ps_case(pst_null_fence, "sync failure: no sync object");
+    ps_case(pst_wait_failed, "sync failure: GL_WAIT_FAILED");
+    ps_case(pst_stuck_fence, "sync failure: a fence that never signals");
+    ps_case(pst_fitting_draw_wraps_first, "a draw that fits wraps before its first group");
+    ps_case(midraw_wrap_case, "stream wrap inside a draw");
+    ps_case(huge_count_case, "vertex count that overflows 32-bit sizes");
+    ps_case(interleaved_big_case, "a large interleaved draw is one upload");
+    ps_case(pst_index_sync_failure, "sync failure at the index upload of a draw");
+    ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
+    if (g_failures) {
+        fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
+        return 1;
+    }
+    printf("interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): ALL PASSED\n", sizeof(void *) * 8);
+    return 0;
+}
+
+int main(void) {
+    /* the persistent-stream profile and the GLES profile each in a child (renderer statics start clean), then
+       desktop core here */
+    fflush(stdout); fflush(stderr);
+    pid_t ps_pid = fork();
+    if (ps_pid == 0) {
+        int r = run_persist_suite();
+        fflush(stdout); fflush(stderr);
+        _exit(r);
+    }
+    int ps_st = 0;
+    waitpid(ps_pid, &ps_st, 0);
+    int ps_ok = ps_pid > 0 && WIFEXITED(ps_st) && WEXITSTATUS(ps_st) == 0;
     pid_t pid = fork();
     if (pid == 0) {
         g_gl_es = 1;
@@ -3876,5 +4437,6 @@ int main(void) {
     int es_ok = pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
     int r = run_suite();
     if (!es_ok) fprintf(stderr, "interp_sandbox_test: GLES profile FAILED\n");
-    return r || !es_ok;
+    if (!ps_ok) fprintf(stderr, "interp_sandbox_test: GLES persistent stream profile FAILED\n");
+    return r || !es_ok || !ps_ok;
 }

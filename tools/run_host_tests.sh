@@ -733,6 +733,13 @@ suite_snapshot_hygiene() {
     [[ ${PIPESTATUS[0]} -eq 0 ]] || return 1
     python3 tools/tests/snapshot_hygiene.py || return 1
     python3 tools/tests/stack_arg_hazard.py || return 1
+    # save-stated sdk objects hold no cached environment switch (#126 review, finding 5)
+    local m
+    local -a SDL_CFLAGS=()
+    for m in "${ARCHES[@]}"; do
+        resolve_sdl_cflags "$m"
+        bash tools/tests/sdk_env_statics_test.sh -m"$m" "${SDL_CFLAGS[@]}" || return 1
+    done
 }
 
 # --- 5c. GitHub #64: export_snapshot --ghidra-alt, build_decomp --snapshot fallback selection ---
@@ -917,7 +924,7 @@ run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video 
 run_suite "layout (layout.cfg, window geometry)" suite_layout
 run_suite "qt_c_compile (fe_gl, fe_plat, input_no_rumble)" suite_qt_c_compile
 run_suite "runtime_ss_compile (savestate, ss_convert, ss_romfs_test, ss_convert_test #79, Elf32_Sym cast check)" suite_runtime_ss_compile
-run_suite "snapshot_hygiene (pmf_call_fix, raw PMF in matched C++, V4_NOT_FUNCTIONS, lv[0] stack args)" suite_snapshot_hygiene
+run_suite "snapshot_hygiene (pmf_call_fix, raw PMF in matched C++, V4_NOT_FUNCTIONS, lv[0] stack args, sdk env statics)" suite_snapshot_hygiene
 run_suite "ghidra_alt (--ghidra-alt export, snapshot fallback #64)" suite_ghidra_alt
 run_suite "decomp_tools (operator new size, gen_data not-functions, matched_abi sret calls)" suite_decomp_tools
 run_suite "ctor_sweep (pc-relative literal-pool loads)" suite_ctor_sweep

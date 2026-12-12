@@ -11,7 +11,7 @@
  *     the vmin / vmax scan, with the resolved attribute layout and constants, the effective index type /
  *     count / base vertex, the compiled Program, the resolved texture objects and sampler state, and
  *     byte offsets into vertex / index staging that is uploaded ONCE, at seal, into a frame-owned GL
- *     VBO / IBO (replay draws through a replay-owned VAO and never re-enters vtx_upload_coalesced);
+ *     VBO / IBO (replay draws through a replay-owned VAO and never re-enters the stream uploads of draw_setup);
  *   - every render-target write (draws, fills, render_transfer, render_block_copy) as a node of a
  *     VERSIONED pass dependency graph: (surface, version) reads and writes with load / clear semantics.
  *
