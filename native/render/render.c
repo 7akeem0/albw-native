@@ -606,7 +606,16 @@ static void rcap_finish(void);
 static void rrp_seed_defer_flush(void);
 
 #define STREAM_BYTES (8u << 20)
-typedef struct PStream PStream;
+#define PS_SEGS 4
+#define PS_WAIT_NS 1000000000ull   /* one blocking wait for a segment's fence ... */
+#define PS_WAIT_TRIES 3            /* ... and how many of them before the GPU is taken for stuck */
+typedef struct PStream {
+    uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
+    void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
+    unsigned pending;       /* segments the writer left whose fence is still to be inserted */
+    unsigned inflight;      /* segments written for the draw being set up: not issued yet, nothing can wait for it */
+    int cur;                /* the segment the writer is in */
+} PStream;
 static PStream g_ps_vbo, g_ps_ibo;
 static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *ps);
 
@@ -4522,17 +4531,6 @@ static void upload_uniforms(Program *p) {
  * given up for the rest of the run (ps_retire: back to a buffer mapped per upload).
  * ALBW_STREAM=map | subdata | persist (default on Android: persist when the extension is there, else map;
  * elsewhere: map). */
-#define PS_SEGS 4
-#define PS_WAIT_NS 1000000000ull   /* one blocking wait for a segment's fence ... */
-#define PS_WAIT_TRIES 3            /* ... and how many of them before the GPU is taken for stuck */
-struct PStream {
-    uint8_t *ptr;           /* the persistent mapping; NULL = this buffer streams the old way */
-    void *fence[PS_SEGS];   /* GLsync: the GPU is done with that segment once it signals */
-    unsigned pending;       /* segments the writer left whose fence is still to be inserted */
-    unsigned inflight;      /* segments written for the draw being set up: not issued yet, nothing can wait for it */
-    int cur;                /* the segment the writer is in */
-};
-static PStream g_ps_vbo, g_ps_ibo;
 static int g_stream_mode = -1;   /* 0 map (or subdata off ES), 1 subdata, 2 persist */
 static void (GLPCS *rgl_buffer_storage)(GLenum, GLsizeiptr, const void *, GLbitfield);
 static void *(GLPCS *rgl_fence_sync)(GLenum, GLbitfield);

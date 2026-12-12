@@ -505,7 +505,7 @@ suite_platform_standalone() {
             native/platform/test/pacing_test.c -o "$TMP/pacing_test$m" || return 1
         "$TMP/pacing_test$m" || return 1
         # perf metrics: window statistics, attribution, state machine, output strings (SPEC-perf-metrics 6)
-        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
+        clang -m"$m" -std=gnu11 -O1 -msse2 -mfpmath=sse -ffp-contract=off -Wall -Wextra -Werror \
             native/platform/test/perfstats_test.c -lm -o "$TMP/perfstats_test$m" || return 1
         "$TMP/perfstats_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
