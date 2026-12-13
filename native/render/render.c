@@ -496,7 +496,11 @@ typedef struct {
     int w, h, fmt;
     Surface *img;        /* GL image (a colour surface not in the surface list) */
     bool valid;          /* received a transfer */
+    uint64_t write_seq;  /* g_disp_write_seq at this display's last successful GL write (0: none yet) */
 } Display;
+/* every successful GL write into a display image (render_transfer / render_block_copy that really copied) takes the
+   next value: the frame interpolation producer seals a kick only when the top display's value moved during it */
+static uint64_t g_disp_write_seq;
 
 typedef struct { uintptr_t start, end; uint32_t value; int bits; } PendingFill;
 
@@ -2522,7 +2526,7 @@ static Display *display_at(uintptr_t a) {
  * never accept output for a display that was already invalid. */
 void render_display_register(const void *mem, size_t bytes, int w, int h, int fmt) {
     lock();
-    interp_notify_cfg_change();   /* display change: retained frames show other buffers */
+    interp_note_cfg_event(INTERP_CFG_DISPLAY);   /* display change: retained frames show other buffers */
     Display *d = display_at((uintptr_t)mem);
     if (!d) {
         VEC_PUSH(R.disp, R.ndisp, R.capdisp);
@@ -2571,7 +2575,7 @@ void render_display_unregister(const void *mem) {
             break;
         }
     interp_notify_inval();
-    interp_notify_cfg_change();
+    interp_note_cfg_event(INTERP_CFG_DISPLAY);
     unlock();
 }
 
@@ -2709,7 +2713,12 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = true;
-        if (d && copied) d->valid = true;
+        if (d && copied) {
+            d->valid = true;
+            /* a GL write of at least one pixel: a destination that rounds down to nothing (a 1-pixel source with 2x
+               AA) wrote none (frame interpolation's producer seals only on a real display write) */
+            if (ow > 0 && oh > 0 && (int)(dy0f * S) != (int)(dy1f * S)) d->write_seq = ++g_disp_write_seq;
+        }
         ok = copied;
         R.st.transfers++;
         if (g_trace || dumping()) rlog("transfer %#lx (+%d rows of %#lx) %dx%d -> %s %#lx %dx%d flip %d aa %d", (unsigned long)a,
@@ -2756,10 +2765,19 @@ void render_block_copy(const void *src, void *dst, uint32_t size) {
             bind_fbo(R.cur_fbo);
             invalidate_frag_gl();
             R.frag_dirty = true;
-            if (d) d->valid = true;
+            if (d) { d->valid = true; d->write_seq = ++g_disp_write_seq; }
         }
     }
     unlock();
+}
+
+uint64_t render_display_write_seq(uintptr_t mem) {
+    if (!mem || !render_ready()) return 0;
+    lock();
+    Display *d = display_at(mem);
+    uint64_t v = d ? d->write_seq : 0;
+    unlock();
+    return v;
 }
 
 int render_scanout(int screen, const void *mem) {
@@ -3974,7 +3992,7 @@ void render_set_scale(int scale) {
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
-        interp_notify_cfg_change();
+        interp_note_cfg_event(INTERP_CFG_SCALE);
         rlog("internal scale %d -> %d", old, scale);
     }
     unlock();
@@ -3985,7 +4003,7 @@ void render_set_scale(int scale) {
 void render_set_widescreen(int rows) {
     if (rows < 400) rows = 400;
     if (rows > 800) rows = 800;
-    if (!render_ready()) { if (rows != g_ws_rows) interp_notify_cfg_change(); g_ws_rows = rows; return; }
+    if (!render_ready()) { if (rows != g_ws_rows) interp_note_cfg_event(INTERP_CFG_WIDESCREEN); g_ws_rows = rows; return; }
     lock();
     if (rows != g_ws_rows) {
         g_ws_rows = rows;
@@ -4001,7 +4019,7 @@ void render_set_widescreen(int rows) {
         bind_fbo(R.cur_fbo);
         invalidate_frag_gl();
         R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
-        interp_notify_cfg_change();
+        interp_note_cfg_event(INTERP_CFG_WIDESCREEN);
         rlog("widescreen: top screen %d x 240", rows);
     }
     unlock();
@@ -4620,6 +4638,9 @@ static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, 
  * pointers in the old buffers: its caller drops it. Happens once (the rings are gone afterwards). */
 static void ps_retire(const char *why) {
     rlog("GL: persistent vertex streaming given up (%s): map per upload", why);
+    /* the rings are replaced mid-frame and the draw being set up may be dropped, with no GL error to say so:
+       inside a frame-interpolation capture window a failure of the frame */
+    gl_fault_note();
     ps_retire_ring(GL_ARRAY_BUFFER, &R.vbo, STREAM_BYTES, &g_ps_vbo, &R.vbo_off);
     ps_retire_ring(GL_ELEMENT_ARRAY_BUFFER, &R.ibo, STREAM_BYTES / 4, &g_ps_ibo, &R.ibo_off);
     g_stream_mode = 0;
@@ -4684,6 +4705,9 @@ static bool ps_reserve(PStream *ps, size_t cap, size_t o, size_t n, bool wrapped
        bytes of issued draws like any other, and the writer leaves it and enters it again */
     for (int k = first; k <= last; k++)
         if ((wrapped || k != ps->cur) && (ps->inflight & (1u << k))) {
+            /* a backstop: vtx_plan already caps a draw's uploads at the ring. Dropped without a GL command: inside a
+               capture window a failure of the frame */
+            gl_fault_note();
             WARN_ONCE("a draw's vertex data is longer than the persistent stream ring (dropped)");
             return false;
         }
@@ -4708,8 +4732,13 @@ static int g_draw_vtx_uploads;   /* vertex uploads made so far for the draw bein
 static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const void *data, size_t n, size_t *out) {
     if (rrp_guard()) return false;   /* replay never streams (it draws from the frame-owned buffers) */
     /* larger than the whole buffer: the persistent ring would write past its mapping, the map / subdata paths
-       raise a GL error and leave the old bytes. The callers bound their sizes first; this is the backstop */
-    if (n > cap) { WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap); return false; }
+       raise a GL error and leave the old bytes. The callers bound their sizes first; this is the backstop. No GL
+       command says so: inside a frame-interpolation capture window a failure of the frame (gl_fault_note) */
+    if (n > cap) {
+        gl_fault_note();
+        WARN_ONCE("stream upload of %zu bytes is larger than its %zu-byte buffer (dropped)", n, cap);
+        return false;
+    }
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
@@ -4833,7 +4862,11 @@ static bool draw_setup(uint32_t vmin, uint32_t vmax) {
     g_render_draws++;
     if (!R.cur_fbo) { WARN_ONCE("draw without a render target (dropped)"); return false; }
     VtxPlan pl;
-    if (!vtx_plan(vmax - vmin + 1, &pl)) { WARN_ONCE("vertex range too large for the stream buffer (dropped)"); return false; }
+    if (!vtx_plan(vmax - vmin + 1, &pl)) {
+        gl_fault_note();   /* dropped without a GL command: inside a capture window a failure of the frame */
+        WARN_ONCE("vertex range too large for the stream buffer (dropped)");
+        return false;
+    }
     bool cap = interp_capturing();
     if (cap) rcap_pre_draw();   /* first touches (seed snapshots) before this draw's state is applied */
     if (glshadow_disabled()) { gl_shadow_invalidate_all(); g_gl_rvao_enabled_valid = false; }
@@ -5046,6 +5079,7 @@ void render_draw_indexed(int prim, const void *indices, int index_u16, uint32_t 
     /* more indices than the index stream buffer holds (a count from a corrupt command list): dropped here, before
        the indices are read - the scan below and the capture's copy would run count entries into the input */
     if (count > (STREAM_BYTES / 4) / (index_u16 ? 2u : 1u)) {
+        gl_fault_note();   /* no GL command says so: inside a capture window a failure of the frame */
         WARN_ONCE("indexed draw of %u indices is larger than the index stream buffer (dropped)", count);
         unlock();
         return;
@@ -5903,7 +5937,7 @@ void render_ss_loaded(void) {
     g_spec_cache_gen++;
     /* lock-free: game memory replaced - retained frames are stale (render/ is not in save states) */
     interp_notify_inval();
-    interp_notify_cfg_change();
+    interp_note_cfg_event(INTERP_CFG_STATE_LOAD);
 }
 
 /* debug (gdb): pool slot state = live | type << 8 | pinned << 16 | gen << 24 */
@@ -7129,6 +7163,55 @@ unsigned render_debug_display_tex(uintptr_t mem, unsigned *fbo) {
     Display *d = display_at(mem);
     if (fbo) *fbo = d && d->img ? d->img->fbo : 0;
     return d && d->img ? d->img->tex : 0;
+}
+/* ALBW_INTERP_VERIFY / ALBW_INTERP_HASH (interp.c producer probes, GL thread, outside capture and replay): see
+   interp.h. Only the read framebuffer binding changes, and it is put back. Waits for the render lock (debug only: a
+   busy lock must not turn into a failed read). */
+#define GL_PIXEL_PACK_BUFFER_BINDING_ 0x88ED
+#define GL_READ_FRAMEBUFFER_BINDING_ 0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING_ 0x8CA6
+static int debug_read_fbo(GLuint fbo, int W, int H, uint8_t **px) {
+    if (!fbo || W <= 0 || H <= 0) return 0;   /* never framebuffer 0 */
+    GLint pack = 0, rl = 0, sr = 0, sp = 0, al = 4, prev = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING_, &pack);
+    glGetIntegerv(0x0D05 /* GL_PACK_ALIGNMENT */, &al);
+    glGetIntegerv(0x0D02 /* GL_PACK_ROW_LENGTH */, &rl);
+    glGetIntegerv(0x0D03 /* GL_PACK_SKIP_ROWS */, &sr);
+    glGetIntegerv(0x0D04 /* GL_PACK_SKIP_PIXELS */, &sp);
+    if (pack || rl || sr || sp || al > 4) return 0;   /* RGBA8 rows are 4-aligned: any alignment up to 4 is exact */
+    uint8_t *buf = malloc((size_t)W * (size_t)H * 4);
+    if (!buf) return 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_, &prev);
+    (void)gl_err_drain();   /* errors of earlier commands are not ours */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    rglReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev);
+    invalidate_fbo();
+    if (gl_err_drain() != 0) { free(buf); return 0; }
+    *px = buf;
+    return 1;
+}
+int render_debug_read_screen(int which, int screen, uint8_t **px, int *w, int *h) {
+    if (!px || !w || !h) return 0;
+    *px = NULL;
+    *w = *h = 0;
+    if (!R.ready || R.replaying) return 0;
+    lock();
+    int W = 0, H = 0;
+    GLint fbo = 0;
+    if (which) {
+        __typeof__(R.replay_screen[0]) *rs = &R.replay_screen[screen & 1];
+        fbo = (GLint)rs->fbo;
+        W = rs->w;
+        H = rs->h;
+    } else {
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_, &fbo);   /* the screen target plat_begin_screen bound */
+        plat_screen_size(screen & 1, &W, &H);
+    }
+    int ok = fbo > 0 && debug_read_fbo((GLuint)fbo, W, H, px);
+    if (ok) { *w = W; *h = H; }
+    unlock();
+    return ok;
 }
 unsigned render_debug_fog_tex(int replay) { return replay ? R.replay_fog_tex : R.fog.tex; }
 unsigned render_debug_tex_gl(size_t i) { return i < R.ntex ? R.tex[i].tex : 0; }

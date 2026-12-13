@@ -105,6 +105,15 @@ suite_scripts_and_metadata() {
               packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh; do
         bash -n "$sh" || return 1
     done
+    # platform.c (and the files it #includes) builds without the renderer (native/assets/build.sh's viewer): every
+    # render/interp.c entry point it calls needs a weak default body there (AGENTS.md section 1), not a bare declaration
+    local fn missing=0
+    for fn in $(grep -ohE '\binterp_[a-z_]+\(' native/platform/platform.c native/platform/menu.c native/platform/qol_plat.c \
+                | sort -u | tr -d '('); do
+        grep -qE "^__attribute__\(\(weak\)\) [a-zA-Z_ ]+\*? ?${fn}\([^;]*\{" native/platform/platform.c \
+            || { echo "platform.c calls ${fn} without a weak default body" >&2; missing=1; }
+    done
+    [[ $missing == 0 ]] || return 1
     # Executable bit: tools/release.sh runs some scripts directly (not through bash), so they must stay
     # mode 100755 in git; an edit made from Windows can silently drop the bit. Reads the git index;
     # skipped when there is none (an unpacked tarball).

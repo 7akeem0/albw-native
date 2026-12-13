@@ -9,7 +9,11 @@ __attribute__((weak)) void albw_sched_block_end(void) {}
 /* the same for the renderer (native/render/render.c: internal resolution) and the profiler
  * (native/runtime/prof.c), which builds without them (asset viewer, render tests) lack */
 #include "../render/render.h"
+#include "../render/interp.h"   /* render_cfg_gen bumps (interp_note_cfg_event): resize, zoom, pause, display */
 #include "../render/prog_cache.h"
+/* render/interp.c's render_cfg_gen bumps: no-ops in builds without the renderer (asset viewer) */
+__attribute__((weak)) void interp_note_cfg_event(InterpCfgEvent ev) { (void)ev; }
+__attribute__((weak)) int interp_note_present_geom(const int *sig, int n) { (void)sig; (void)n; return 0; }
 __attribute__((weak)) int render_ready(void) { return 0; }
 __attribute__((weak)) int render_get_scale(void) { return 1; }
 __attribute__((weak)) void render_set_scale(int scale) { (void)scale; }
@@ -818,6 +822,7 @@ static int s2_active(void);
 static void s2_apply(void);
 static void s2_draw(void);
 static int s2_touch(int *tx, int *ty);
+static int s2_geom(int *w, int *h);
 #endif
 
 /* ------------------------------------------------------------------ leased bottom panel (drmlease.h)
@@ -1416,6 +1421,7 @@ static void plat_apply_vsync(void) {
  * the name entry's event loops): vsync follows the primary window's display and its refresh rate.
  * noinline: menu_event is inlined into plat_end_frame (whose stack frame must not change) */
 static __attribute__((noinline)) void plat_check_display_vsync(void) {
+    interp_note_cfg_event(INTERP_CFG_DISPLAY);
     if (plat_refresh_hz(plat_vsync_window()) != g_vsync_hz) plat_apply_vsync();
 }
 
@@ -1583,6 +1589,7 @@ static void plat_layout_title(void) {
 }
 
 static void plat_layout_changed(void) {
+    interp_note_cfg_event(INTERP_CFG_RESIZE);   /* screen placement / layout setting changed */
     plat_layout_update();
     plat_layout_title();
     if (layout_save(&g_layout_cfg, NULL)) fprintf(stderr, "layout: cannot save %s\n", layout_default_path());
@@ -2035,7 +2042,9 @@ static void plat_zoom_key(int step) {
  * projections (pumping events can happen mid-frame) */
 void albw_neighbour_terrain_frame(void) __attribute__((weak));   /* runtime/neighbour_terrain.c */
 void plat_frame_end_hook(void) {
-    g_view_zoom = (float)g_layout_cfg.zoom / 100.0f;
+    float z = (float)g_layout_cfg.zoom / 100.0f;
+    if (z != g_view_zoom) interp_note_cfg_event(INTERP_CFG_ZOOM);   /* projections change from the next frame */
+    g_view_zoom = z;
     /* zoom-out: load / drop / hide the terrain of the areas around the current one
      * (native/NEIGHBOUR_TERRAIN.md); between two game frames, like the save states */
     if (albw_neighbour_terrain_frame) albw_neighbour_terrain_frame();
@@ -3356,6 +3365,40 @@ static __attribute__((noinline)) void frame_pace(uint64_t now, uint64_t swap_ret
 #include "screen2.c"   /* the bottom screen on a second display */
 #endif
 
+/* frame interpolation (render/interp.h): once per presented frame, everything the presentation of a retained frame
+ * depends on here - each window's drawable pixel size (a separate window can change it at the same logical size), the
+ * screen targets, the window mode and which screen is up (a single-screen flip keeps every size), and on Android the
+ * second display's EGL surface (attached / resized with single-screen off changes the layout and nothing else here).
+ * Called after s2_apply. A change bumps render_cfg_gen. noinline: out of plat_end_frame's stack frame */
+static __attribute__((noinline)) void plat_interp_geom(void) {
+    int sig[20], n = 0;
+    for (int s = 0; s < 2; s++) {
+        int w = 0, h = 0;
+        SDL_Window *wn = plat_window_of(s);
+        if (wn) SDL_GetWindowSizeInPixels(wn, &w, &h);
+        sig[n++] = w;
+        sig[n++] = h;
+        sig[n++] = screens[s].w;
+        sig[n++] = screens[s].h;
+    }
+    sig[n++] = g_separate;
+    sig[n++] = plat_single_screen_active();
+    sig[n++] = g_layout_cfg.show_bottom;
+    sig[n++] = g_layout_cfg.swap;
+    sig[n++] = g_layout_cfg.preset;
+    sig[n++] = layout_separate_visible(&g_layout_cfg, SCREEN_TOP);
+    sig[n++] = layout_separate_visible(&g_layout_cfg, SCREEN_BOTTOM);
+#ifdef ALBW_ANDROID
+    {
+        int w = 0, h = 0;
+        sig[n++] = s2_geom(&w, &h);
+        sig[n++] = w;
+        sig[n++] = h;
+    }
+#endif
+    interp_note_present_geom(sig, n);
+}
+
 void plat_end_frame(void) {
     /* save / load state requests (keys, menu) run here: the main game thread still holds the app
      * core (released below for the swap). A load continues from the saved frame's same point. */
@@ -3393,6 +3436,7 @@ void plat_end_frame(void) {
 #ifdef ALBW_ANDROID
     s2_apply();   /* a second display's Surface came or went */
 #endif
+    plat_interp_geom();   /* after s2_apply: the second display's surface as this frame presents it */
     if (!g_separate) {
         plat_layout_update();
 #ifdef ALBW_DRM_LEASE
