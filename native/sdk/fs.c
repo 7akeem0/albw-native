@@ -572,8 +572,8 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
                     size_t n = albw_arabic ? arabic_archive_size(ctx->rel) : 0;
                     if (n) {
                         if (translate_file(ctx, e, n)) {
-                            fs_warn("Arabic archive mismatch: %s", ctx->rel);
-                            return -1;
+                            fs_warn("Arabic archive mismatch (or out of memory): %s", ctx->rel);
+                            return -2;   /* reported here: not a malformed RomFS */
                         }
                     } else if (host_ok) {
                         int hr = snprintf(ctx->host, sizeof ctx->host, "%s%s%s",
@@ -633,7 +633,7 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
         }
         int rc = vrom_walk_locked(ctx, c, child_rel_len, child_host_ok, depth + 1);
         ctx->rel[rel_len] = 0;
-        if (rc != 0) return -1;
+        if (rc != 0) return rc;
         c = rd32(e + 4);
     }
     return 0;
@@ -730,12 +730,12 @@ static const char * vrom_mount_locked(void) {
     free(ctx->dvis);
     free(ctx->fvis);
     if (rc != 0 || missing || ctx->n_extents == 0) {
-        if (rc != 0)
+        if (rc == -1)
             fs_warn("romfs override disabled: malformed RomFS metadata or out of memory");
         vrom_free_extents(ctx->extents, ctx->n_extents);
         free(ctx->meta);
         free(ctx);
-        return rc ? "RomFS walk or archive reconstruction failed" : "missing translation inputs";
+        return rc == -2 ? "archive reconstruction failed" : rc ? "RomFS walk failed" : "missing translation inputs";
     }
 
     vrom.meta = ctx->meta;
