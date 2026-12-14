@@ -18,7 +18,10 @@ is one of ours (under build/) and not a host-side or separately-saved module:
               sdk/light.o (a cache keyed by game addresses, rebuilt as needed)
   text hooks  native/arabic.o, native/arabic_archive.o (hooks.cpp's thread_local layout cache; with -femulated-tls, on
               Windows and Android, its index slots sit in .data and are handed out lazily per process,
-              so a restored slot in a fresh process could share another variable's storage)
+              so a restored slot in a fresh process could share another variable's storage), and
+              runtime/emutls.o, the allocator itself (its pthread key, lock and index counter: a restored
+              counter would hand out indices the loading process already gave away; slots pinned at
+              boot, runtime/intrinsics.o, get the same indices in every process)
 Everything else - the game's generated data (albw_data / albw_bss), the decompiled objects, the
 native game-function overrides, the remaining sdk modules - is saved."""
 import os, re, sys
@@ -28,7 +31,7 @@ MAX_STATIC_RANGES = 248  # matches SS_MAX_STATIC_RANGES (SS_MAX_RANGES - 8) in n
 EXCLUDE = [
     r"/native/platform/", r"/native/render/", r"/native/audio/output\.o$", r"/native/audio/fx\.o$",
     r"/native/audio/mixer\.o$",
-    r"/native/runtime/(prof|crash|fatal|entry|lowmem|savestate|ss_ctx|ss_convert|pmem)\.o$",
+    r"/native/runtime/(prof|crash|fatal|entry|lowmem|savestate|ss_ctx|ss_convert|pmem|emutls)\.o$",
     r"/native/sdk/(os|gfx|fs|memory|snd|light)\.o$",
     r"/native/assets/",   # ROM readers (romfs table, fd): host side, used by runtime/neighbour_terrain.c
     r"/native/arabic(_archive)?\.o$",   # Arabic text hooks: host-side cache, emulated-TLS slots (see above)

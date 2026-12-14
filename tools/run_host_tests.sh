@@ -307,7 +307,9 @@ if r_bad.returncode == 0:
 # The Arabic text hooks (native/arabic/hooks.cpp) are a host-side cache in thread_local variables. With
 # -femulated-tls (Windows, Android) those become __emutls_v index slots in .data, filled lazily from a
 # per-process counter: restoring them in a fresh process makes two variables share one index (heap
-# overflow). They stay out of save states, as on Linux where they live in .tbss.
+# overflow). They stay out of save states, as on Linux where they live in .tbss. So does the allocator's own
+# counter (runtime/emutls.o): restored, it would hand a variable first used after the load an index the
+# loading process already gave to another one.
 map_tls = os.path.join(tmp, "tls.map")
 with open(map_tls, "w") as f:
     f.write("\n".join([
@@ -318,10 +320,11 @@ with open(map_tls, "w") as f:
         " .data 0x09000100 0x50 build/nobj/native/arabic.o",
         " .data 0x09000200 0x50 build/nobj-win/native/arabic.o",
         " .bss 0x09000300 0x10 build/nobj-android/native/arabic_archive.o",
+        " .bss 0x09000400 0x24 build/nobj-win/native/runtime/emutls.o",
     ]) + "\n")
 r_tls = subprocess.run(["python3", "tools/gen_ssmap.py", map_tls, "dummy"], capture_output=True, text=True)
-if r_tls.returncode != 0 or "menu_control.o" not in r_tls.stdout or "arabic" in r_tls.stdout:
-    sys.stderr.write(f"gen_ssmap must save sdk objects but not native/arabic objects:\n{r_tls.stdout}{r_tls.stderr}\n")
+if r_tls.returncode != 0 or "menu_control.o" not in r_tls.stdout or "arabic" in r_tls.stdout or "emutls" in r_tls.stdout:
+    sys.stderr.write(f"gen_ssmap must save sdk objects but not native/arabic objects or runtime/emutls.o:\n{r_tls.stdout}{r_tls.stderr}\n")
     sys.exit(1)
 
 # Verify checked-in AndroidManifest.xml template is valid XML with placeholders
