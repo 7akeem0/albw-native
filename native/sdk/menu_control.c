@@ -25,7 +25,7 @@ enum { DIRS = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT |
               KEY_CPAD_UP | KEY_CPAD_DOWN | KEY_CPAD_LEFT | KEY_CPAD_RIGHT };
 
 static struct {
-    uint32_t prompt_ui, page, root, freeze, pane, press, warp, previous, suppress;
+    uint32_t prompt_ui, page, root, freeze, pane, press, warp, previous, suppress, alias;
     int channel, scripted, added_flag, mouse, shown, child, closing, x, y, idle;
     uint32_t stick;
     AlbwMove last;
@@ -247,6 +247,7 @@ static void native_page(PlatInput *p, uint32_t ui, uint32_t root, uint32_t page,
             !(p->held & (KEY_X | KEY_Y))) {
             p->held = (p->held & ~KEY_A) | KEY_Y;
             menu.suppress |= KEY_A;
+            menu.alias = KEY_Y;
             TRACE("assign Y slot %d\n", BYTE(items, 0x308));
         }
     } else if (state == GEAR && page && page == WORD(ui, 0x54) && BYTE(ui, 0x58) == 3) {
@@ -305,6 +306,17 @@ int albw_menu_input(PlatInput *p, int context)
     }
     menu.suppress &= raw;
     p->held &= ~menu.suppress;
+    if (menu.alias) {
+        /* An A turned into Y on Items stays Y while A is held: the game samples
+         * input once per frame, and plat_poll can run more than once in between
+         * (pump while waiting for vblank), so a one-poll Y could be missed. */
+        uint32_t aui = data_007142C8[0], aroot = aui ? WORD(aui, 0x80) : 0;
+        if ((menu.suppress & KEY_A) && !p->touch && context != MENU_BLOCKED && aroot &&
+            BYTE(aroot, 0x78) == ITEMS && albw_touch_page() == aroot)
+            p->held |= menu.alias;
+        else
+            menu.alias = 0;
+    }
     uint32_t ui = data_007142C8[0], freeze = data_00712468[0];
     int active = menu.root || menu.prompt_ui;
     if (!active && !p->screen && !(edge & KEY_A)) return 0;

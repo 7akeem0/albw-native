@@ -540,7 +540,13 @@ int main(void)
     W(root,344) = PTR(items);
     poll(KEY_A,1,0,1);
     assert(input.held == KEY_Y && !input.touch);
+    /* The game samples input once per frame and plat_poll can run more than once
+     * in between (pump while waiting for vblank): Y stays held with A, never A. */
     poll(KEY_A,0,0,1);
+    assert(input.held == KEY_Y);
+    poll(KEY_A,0,0,1);
+    assert(input.held == KEY_Y);
+    poll(0,0,0,1);
     assert(!input.held);
     poll(KEY_X|KEY_CPAD_DOWN,0,0,1);
     assert(input.held == (KEY_X|KEY_CPAD_DOWN));
