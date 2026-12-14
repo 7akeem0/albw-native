@@ -140,6 +140,9 @@ equip the centre item on that button. Press **B** or either trigger to cancel.
 The centre item shows **Y** alone until you have the Pouch, then **X** above **Y**.
 The game's **A** button and a locked **X** sound a warning and leave the strip open.
 The Items slider controls the list. Change bindings in Esc > Controls.
+An `input.cfg` saved by an earlier version keeps ZL / ZR unbound (`ZL = none`), and E / R are
+left off ZL / ZR when another binding already uses them: bind them in Esc > Controls, or use
+the row's quick reset.
 
 | Key | Action |
 |---|---|

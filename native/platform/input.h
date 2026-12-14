@@ -96,7 +96,8 @@
  * Built-in defaults (what input_defaults() returns):
  *   [keyboard]  A=X B=Z X=S Y=A L=Q R=W ZL=E ZR=R START=Return SELECT=Right Shift,Backspace
  *               DUP=I DDOWN=K DLEFT=J DRIGHT=L CPAD_*=arrow keys MENU=F1 QUIT=Escape SCREEN=Tab
- *               WALK=Left Shift (dropped on load if an existing input.cfg already binds Left Shift)
+ *               WALK=Left Shift, ZL=E, ZR=R (each dropped on load if an existing input.cfg leaves
+ *               it out but already binds that key)
  *   [gamepad]   layout=positional A/B/X/Y=auto L=leftshoulder R=rightshoulder ZL=lefttrigger
  *               ZR=righttrigger START=start SELECT=back D*=dpad circle_pad=left c_stick=right
  *               MENU=guide,leftstick (left stick click: the 3DS has none; rightstick=SCREEN)

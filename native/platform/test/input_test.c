@@ -279,6 +279,28 @@ static void test_defaults_and_migration(void) {
     CHECK(!strcmp(c.pad.bind[IN_MENU], "guide, leftstick"));
     CHECK(c.overrides[0].bind[IN_MENU][0] == 0);
 
+    /* 13. Built-in ZL = E / ZR = R are dropped, like WALK, when an existing input.cfg already uses the key */
+    write_cfg(cfg_path, "[keyboard]\nDUP = E\n");
+    CHECK(input_load(cfg_path) == 0);
+    input_get_config(&c);
+    CHECK(!strcmp(c.key[IN_DUP], "E"));
+    CHECK(c.key[IN_ZL][0] == 0);
+    CHECK(!strcmp(c.key[IN_ZR], "R"));
+    write_cfg(cfg_path, "[keyboard]\nY = Space & R\n");
+    CHECK(input_load(cfg_path) == 0);
+    input_get_config(&c);
+    CHECK(!strcmp(c.key[IN_ZL], "E"));
+    CHECK(c.key[IN_ZR][0] == 0);
+    /* an explicit ZL binding is the player's, even on a shared key */
+    write_cfg(cfg_path, "[keyboard]\nDUP = E\nZL = E\n");
+    CHECK(input_load(cfg_path) == 0);
+    input_get_config(&c);
+    CHECK(!strcmp(c.key[IN_DUP], "E") && !strcmp(c.key[IN_ZL], "E"));
+    write_cfg(cfg_path, "[keyboard]\nA = X\n");
+    CHECK(input_load(cfg_path) == 0);
+    input_get_config(&c);
+    CHECK(!strcmp(c.key[IN_ZL], "E") && !strcmp(c.key[IN_ZR], "R"));
+
     remove(cfg_path);
     rmdir(dir);
 }
