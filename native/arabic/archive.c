@@ -31,13 +31,18 @@ size_t arabic_archive_size(const char *path) {
     return r ? r->input : 0;
 }
 
-/* Windows' zlib bridge exposes uncompress only for decoding. */
+/* CRC-32 (zlib's), by table: about 12 MB is checked per Arabic launch. Windows'
+ * zlib bridge exposes uncompress only for decoding, so no zlib crc32. */
 static uint32_t checksum(const uint8_t *p, size_t n) {
+    static uint32_t table[256];
+    if (!table[1])   /* the mount runs once, under the fs lock */
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & -(c & 1));
+            table[i] = c;
+        }
     uint32_t c = ~0u;
-    while (n--) {
-        c ^= *p++;
-        for (int i = 0; i < 8; i++) c = (c >> 1) ^ (0xedb88320u & -(c & 1));
-    }
+    while (n--) c = table[(c ^ *p++) & 255] ^ (c >> 8);
     return ~c;
 }
 
@@ -88,7 +93,9 @@ static uint8_t *encode(const uint8_t *p, uint32_t n, size_t *size) {
     }
     free(head);
     *size = at;
-    return out;
+    /* the buffer was sized for no compression; the archive stays resident */
+    uint8_t *fit = realloc(out, at);
+    return fit ? fit : out;
 }
 
 uint8_t *arabic_archive(const char *path, const uint8_t *src, size_t *size) {
