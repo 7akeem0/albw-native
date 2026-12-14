@@ -528,10 +528,10 @@ extern const char *layout_default_path(void);
  * Keep locale detection and all numeric 3DS overrides unchanged. */
 enum { LANGUAGE_ARABIC = 12 };
 int albw_arabic;
-/* "ar", "Arabic", "AR": read like the other names, by the first two letters, the way layout.c reads the
- * same layout.cfg line (the Esc menu and the game must agree). Only an explicit choice, never the locale. */
+/* "ar", "Arabic", "AR": the first two letters, exactly as layout.c reads the same layout.cfg token (no
+ * quote skipping, so the Esc menu and the game agree). Only an explicit choice, never the locale. */
 static int lang_is_arabic(const char *s) {
-    while (*s == ' ' || *s == '\t' || *s == '"') s++;
+    while (*s == ' ' || *s == '\t') s++;
     return !strncasecmp(s, "ar", 2);
 }
 int cfg_language_forced(void) {
