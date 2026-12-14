@@ -496,6 +496,9 @@ suite_platform_standalone() {
     local m
     local -a SDL_CFLAGS=()
     sed -n '/ALBW_RB_BLOCK_BEGIN/,/ALBW_RB_BLOCK_END/p' native/platform/platform.c > "$TMP/rb_block.inc" || return 1
+    # single-screen SCREEN flip decision (ALBW_SSFLIP_BLOCK: a bottom screen shown by hand goes back in the field)
+    sed -n '/ALBW_SSFLIP_BLOCK_BEGIN/,/ALBW_SSFLIP_BLOCK_END/p' native/platform/platform.c > "$TMP/ssflip_block.inc" || return 1
+    grep -q 'static int ss_screen_flips' "$TMP/ssflip_block.inc" || return 1
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
@@ -531,6 +534,9 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP" \
             native/platform/test/readback_test.c -o "$TMP/readback_test$m" || return 1
         "$TMP/readback_test$m" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP" \
+            native/platform/test/ss_flip_test.c -o "$TMP/ss_flip_test$m" || return 1
+        "$TMP/ss_flip_test$m" || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1

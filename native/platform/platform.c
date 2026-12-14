@@ -2138,6 +2138,17 @@ static void plat_reset_press(void) {
     fprintf(stderr, "menu: reset game\n");
     plat_restart();
 }
+/* ALBW_SSFLIP_BLOCK_BEGIN: ss_screen_flips up to ALBW_SSFLIP_BLOCK_END builds on its own (ss_flip_test.c).
+ * Single-screen mode, SCREEN (Tab / right-stick click) pressed: 1 when it flips the shown screen. */
+static int ss_screen_flips(int title_ui, int paused, int show_bottom, int ss_front, int overlay) {
+    if (paused) return 0;
+    if (title_ui) return 1;
+    /* Past the title SCREEN opens the bottom menu (albw_menu_input). A bottom screen shown by hand
+     * (Tab at the title, the Esc menu's preview) goes back to the top first, else nothing would; the
+     * file-select switch (ss_front) returns by itself, and an open bottom menu takes SCREEN to close. */
+    return show_bottom && !ss_front && !overlay;
+}
+/* ALBW_SSFLIP_BLOCK_END */
 static void plat_single_screen_flip(void) {
     if (!plat_single_screen_active()) return;
     g_layout_cfg.show_bottom ^= 1;
@@ -2809,8 +2820,11 @@ int plat_poll(void) {
     int replaying = plat_qol_replaying();
     int context = albw_menu_context(player_missing());
     int title_ui = context == MENU_TITLE;
-    if (!replaying && in.screen && ss_active && title_ui && !paused)
+    if (!replaying && in.screen && ss_active &&
+        ss_screen_flips(title_ui, paused, g_layout_cfg.show_bottom, g_ss_front, g_menu_overlay)) {
         plat_single_screen_flip();
+        if (!title_ui) in.screen = 0;   /* consumed: it does not also open the bottom menu */
+    }
     if (g_geom_dirty_ns && plat_ticks_ns() - g_geom_dirty_ns > 500000000ull) {  /* moves settled */
         g_geom_dirty_ns = 0;
         if (layout_save(&g_layout_cfg, NULL)) fprintf(stderr, "layout: cannot save %s\n", layout_default_path());
