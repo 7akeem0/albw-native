@@ -27,6 +27,7 @@ enum { DIRS = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT |
 static struct {
     uint32_t prompt_ui, page, root, freeze, pane, press, warp, previous, suppress, alias;
     int channel, scripted, added_flag, mouse, shown, child, closing, x, y, idle;
+    int drag, drag_x, drag_y; /* a cancelled press: contact held off its button */
     uint32_t stick;
     AlbwMove last;
     int calibrated;
@@ -329,6 +330,31 @@ int albw_menu_input(PlatInput *p, int context)
               ui, root, state, step, page, freeze ? BYTE(freeze,34) : -1, context);
     if (context == MENU_BLOCKED || !ui || (active && menu.root != root) ||
         (menu.prompt_ui && menu.prompt_ui != ui)) goto close;
+    /* B or SCREEN while A holds a synthetic touch on a button: releasing it there
+     * would activate the button (002BFF00 sets 0x10, 002BF98C then acts). Cancel
+     * it instead, the way a stylus does: keep the contact held but off the button
+     * (the game sets 0x20 and drops the press) until A is let go, then close. The
+     * page keeps its freeze and channel meanwhile, so the hit dispatch sees it. */
+    if (menu.press && (raw & KEY_A) && !p->touch && ((edge & KEY_B) || p->screen)) {
+        menu.drag = 1;
+        menu.drag_x = menu.x < 160 ? 319 : 0;
+        menu.drag_y = menu.y < 120 ? 239 : 0;
+        menu.suppress |= raw & (KEY_A | KEY_B);
+    }
+    if (menu.drag) {
+        if ((raw & KEY_A) && !p->touch) {
+            p->held &= ~(DIRS | KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R);
+            p->cpad_x = p->cpad_y = 0;
+            p->screen = 0;
+            p->touch = 1;
+            p->touch_x = menu.drag_x;
+            p->touch_y = menu.drag_y;
+            p->held |= KEY_TOUCH;
+            return 1;
+        }
+        menu.drag = 0;
+        goto close;
+    }
 
     int native = native_owner(ui, root, page, state);
     if (menu.prompt_ui) {

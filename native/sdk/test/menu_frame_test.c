@@ -140,6 +140,41 @@ static void tap(int mouse,int overlay,int hold)
     }
 }
 
+/* B while A still holds the synthetic touch on a tab: the overlay closes, and the
+ * press must be cancelled rather than released on the tab (which activates it). */
+static int cancelled(void)
+{
+    memset(pad,0,sizeof pad);
+    for (int i=0; i<4; ++i) {
+        uint8_t *ch = pad + 16 + i*400;
+        W(ch,0x164) = i == 3 ? P(controller)+0x14c : P(ch)+400+0x160;
+        W(ch,0) = P(cvt);
+        W(ch,0x140) = source;
+        ch[0x144] = 1;
+        W(ch,0x10c) = W(ch,0x110) = W(ch,0x114) = -1;
+        F(ch,0x30) = -1;
+    }
+    hit[22] = 64;
+    tab[0x3c] = tab[0x5e] = tab[0x5f] = 0;
+    input = (PlatInput){.screen=1};
+    assert(albw_menu_input(&input,MENU_FIELD) && seq[34]);
+    frame(1,0,1);
+    frame(1,0,1);
+    for (int i=0; i<4; ++i) {
+        input = (PlatInput){.held = KEY_A | (i == 0 ? KEY_B : 0)};
+        albw_menu_input(&input,MENU_FIELD);
+        func_0048D210(controllers);
+        func_004AB57C(0);
+        if (i == 0 && !(hit[22] & 32)) return 0; /* left the pane, not released on it */
+    }
+    /* letting go of A closes the menu and gives the field back */
+    input = (PlatInput){0};
+    if (albw_menu_input(&input,MENU_FIELD) || input.touch || seq[34]) return 0;
+    func_0048D210(controllers);
+    func_004AB57C(0);
+    return !tab[0x5f] && !tab[0x5e];
+}
+
 int main(void)
 {
     data_007142C8[0]=P(ui); data_00712468[0]=P(seq); data_0070B850[0]=P(mgr);
@@ -156,6 +191,7 @@ int main(void)
     vt[4]=P(func_00489B3C); vt[6]=P(func_0048D4B4); vt[7]=P(idle);
     cvt[4]=P(func_004946A4); dvt[4]=P(func_0048BDDC);
     vt[5]=vt[19]=dvt[0]=P(ready); vt[25]=P(idle);
+    vt[18]=P(idle); /* 002BF98C's cancelled-press branch (no 0x10, so no 0x5f) */
     cvt[5]=P(func_0048F3D8); cvt[6]=P(idle);
     W(device,0)=P(dvt); W(device,0x15bc)=P(reader);
     W(controller,0)=P(vt); F(controller,0x24)=-1; W(controller,0x108)=-1;
@@ -168,6 +204,7 @@ int main(void)
     F(pane,60)=130; F(pane,64)=44; F(pane,72)=F(pane,92)=1;
     F(pane,84)=94; F(pane,100)=-97;
     tap(1,0,1);
+    if (!cancelled()) { fprintf(stderr, "menu_frame: B with A held released the touch on the tab\n"); return 1; }
     tap(0,1,1);
     tap(1,1,1);
     /* Second reported tab centre, one sampled frame per tap. */
