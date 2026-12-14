@@ -498,6 +498,7 @@ uint32_t func_003DB6A0(uint32_t *out_steps) {
  * native system configuration.
  * ------------------------------------------------------------------------------------------- */
 
+/* ALBW_CFGLANG_BLOCK_BEGIN: from here to ALBW_CFGLANG_BLOCK_END builds on its own (cfg_language_test.c) */
 /* 3DS system language codes: 0 JP, 1 EN, 2 FR, 3 DE, 4 IT, 5 ES, 6 ZH, 7 KO, 8 NL, 9 PT, 10 RU,
  * 11 TW. The EU build handles 1-5 (USA 00297AD8). Override: ALBW_LANGUAGE=<code>. */
 #define CFG_DEFAULT_LANGUAGE 1
@@ -527,9 +528,15 @@ extern const char *layout_default_path(void);
  * Keep locale detection and all numeric 3DS overrides unchanged. */
 enum { LANGUAGE_ARABIC = 12 };
 int albw_arabic;
+/* "ar", "Arabic", "AR": read like the other names, by the first two letters, the way layout.c reads the
+ * same layout.cfg line (the Esc menu and the game must agree). Only an explicit choice, never the locale. */
+static int lang_is_arabic(const char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '"') s++;
+    return !strncasecmp(s, "ar", 2);
+}
 int cfg_language_forced(void) {
     const char *e = getenv("ALBW_LANGUAGE");
-    return e && *e && (!strcasecmp(e, "ar") || lang_code(e) >= 0);
+    return e && *e && (lang_is_arabic(e) || lang_code(e) >= 0);
 }
 
 int cfg_language(void) {
@@ -537,7 +544,7 @@ int cfg_language(void) {
     if (cached >= 0) return cached;
     int code = -1, forced = 0;
     const char *e = getenv("ALBW_LANGUAGE");
-    if (e && !strcasecmp(e, "ar")) code = LANGUAGE_ARABIC;
+    if (e && lang_is_arabic(e)) code = LANGUAGE_ARABIC;
     else if (e && *e) forced = (code = lang_code(e)) >= 0;
     if (code < 0) {
         FILE *f = fopen(layout_default_path(), "r");
@@ -546,7 +553,7 @@ int cfg_language(void) {
             char *h = strchr(line, '#');
             if (h) *h = 0;
             char key[32] = "", arg[64] = "";
-            if (sscanf(line, "%31s %63s", key, arg) == 2 && !strcmp(key, "language")) { code = !strcasecmp(arg, "ar") ? LANGUAGE_ARABIC : lang_code(arg); break; }
+            if (sscanf(line, "%31s %63s", key, arg) == 2 && !strcmp(key, "language")) { code = lang_is_arabic(arg) ? LANGUAGE_ARABIC : lang_code(arg); break; }
         }
         if (f) fclose(f);
     }
@@ -565,6 +572,7 @@ int cfg_language(void) {
     if (!logged++) fprintf(stderr, "cfg: game language %d (%s)\n", code, albw_arabic ? "Arabic" : code == 0 ? "Japanese" : code == 1 ? "English" : code == 2 ? "French" : code == 3 ? "German" : code == 4 ? "Italian" : code == 5 ? "Spanish" : "other");
     return cached = code;
 }
+/* ALBW_CFGLANG_BLOCK_END */
 
 static void cfg_block(uint32_t block, uint8_t *out, uint32_t size) {
     static int unknown_logged;
