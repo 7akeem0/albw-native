@@ -447,7 +447,44 @@ EOF
     SDL_CFLAGS=(-I"$TMP/sdl_stub")
 }
 
-# --- 3. Standalone render tests (spec_key, prog_cache, render_shadow, texpack_async) ---
+# interp_math.c is compiled into the game by tools/link.sh: every library function its object imports must
+# exist in windows/loader.c's import table (build_windows.sh "imports, all provided"), under the glibc 2.34
+# ceiling (make_release_appimage.sh; hypotf is GLIBC_2.35 on i386) and among tools/hf_thunks.py's Android
+# thunks. acosf, atan2f, hypotf and roundf fail at least one of those: keep to this list.
+interp_math_imports() {
+    local m=$1; shift
+    local allowed="sqrtf sinf cosf floorf memcpy memset memmove bcmp" f bad
+    for f in $allowed; do
+        grep -q "I(\"$f\"" windows/loader.c || { echo "interp_math imports: $f is not in windows/loader.c's import table"; return 1; }
+    done
+    for f in sqrtf sinf cosf floorf; do
+        grep -qE "\b$f\b" tools/hf_thunks.py || { echo "interp_math imports: $f has no tools/hf_thunks.py thunk"; return 1; }
+    done
+    local -a tgt=(-m"$m" "$@")
+    if [[ $(uname -s) == Darwin ]]; then
+        # i386 object like the game's (an SSE2-only CPU, so floorf / roundf stay calls as on Linux -m32);
+        # Darwin's clang keeps memcmp() == 0 as memcmp (Linux, the real gate, emits bcmp)
+        tgt=(-arch i386 -march=pentium4 -msse2 -mfpmath=sse -ffp-contract=off) m=32
+        allowed+=" memcmp"
+    fi
+    clang "${tgt[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -fno-stack-protector \
+        -c native/render/interp_math.c -o "$TMP/interp_math_imports$m.o" || return 1
+    # fail closed: an nm that fails or is missing must not read as "no imports"
+    local raw imports
+    raw=$(nm -u "$TMP/interp_math_imports$m.o") || { echo "interp_math imports: nm -u failed"; return 1; }
+    imports=$(awk '{print $NF}' <<<"$raw")
+    # Mach-O prefixes C symbols with an underscore; ELF does not (an ELF "_sinf" is not sinf)
+    [[ $(uname -s) == Darwin ]] && imports=$(sed 's/^_//' <<<"$imports")
+    # linker-provided, not library imports: the PIC base (_GLOBAL_OFFSET_TABLE_) and i386 pc thunks
+    imports=$(grep -vE '^_*(GLOBAL_OFFSET_TABLE_|x86\.get_pc_thunk\..*)$' <<<"$imports")
+    bad=$(grep -vxF -f <(tr ' ' '\n' <<<"$allowed") <<<"$imports")
+    [[ -z $bad ]] || { echo "interp_math.c ($m-bit) imports functions outside [$allowed]:"; echo "$bad" | sed 's/^/    /'; return 1; }
+    # positive control: interp_skel_eval's variable-size copy is a memcpy call on every target
+    grep -qx memcpy <<<"$imports" || { echo "interp_math imports: memcpy missing from the nm -u list (unreadable output?)"; return 1; }
+    echo "  interp_math.c ($m-bit) imports: $(tr '\n' ' ' <<<"$imports")"
+}
+
+# --- 3. Standalone render tests (spec_key, prog_cache, fogcmd, interp, render_shadow, interp_sandbox, texpack_async) ---
 suite_render_standalone() {
     # every glGetError of the renderer / platform layer goes through gl.h's gl_err_take / gl_err_drain (the
     # frame-interpolation capture window attributes errors whoever drains them): no other call may exist
@@ -467,6 +504,14 @@ suite_render_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/fogcmd.c native/render/test/fogcmd_test.c -o "$TMP/fogcmd_test$m" || return 1
         "$TMP/fogcmd_test$m" || return 1
+        # frame interpolation Phase 1 math core (SPEC-frame-interpolation section 6.2): the game's float model
+        # (single precision, no FMA contraction; SSE on x86 so 32-bit does not round through x87)
+        local -a fpm=(-ffp-contract=off)
+        case $(clang -m"$m" -dumpmachine) in x86_64*|i?86*) fpm+=(-msse2 -mfpmath=sse) ;; esac
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing "${fpm[@]}" \
+            native/render/interp_math.c native/render/test/interp_test.c -lm -o "$TMP/interp_test$m" || return 1
+        "$TMP/interp_test$m" || return 1
+        interp_math_imports "$m" "${fpm[@]}" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/test/fraglight_lut_test.c -lm -o "$TMP/fraglight_lut_test$m" || return 1
         "$TMP/fraglight_lut_test$m" || return 1
@@ -927,7 +972,7 @@ suite_lms() {
 
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
-run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
+run_suite "render_standalone (spec_key, prog_cache, fogcmd, interp, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
 run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81, AppImage update)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout
