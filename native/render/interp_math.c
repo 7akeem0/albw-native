@@ -339,6 +339,23 @@ static void view_eye(const float v[12], float e[3]) /* E = -R^T t */
     for (int c = 0; c < 3; c++)
         e[c] = -(v[c] * v[3] + v[4 + c] * v[7] + v[8 + c] * v[11]);
 }
+void interp_view_eye(const float v[12], float e[3]) { view_eye(v, e); }
+
+void interp_view_motion(const float prev[12], const float curr[12], float *eye_dist, float *fwd_deg)
+{
+    if (!finite_n(prev, 12) || !finite_n(curr, 12)) {
+        *eye_dist = *fwd_deg = NAN;
+        return;
+    }
+    float e0[3], e1[3];
+    view_eye(prev, e0);
+    view_eye(curr, e1);
+    float d[3] = {e1[0] - e0[0], e1[1] - e0[1], e1[2] - e0[2]};
+    *eye_dist = len3(d);
+    const float *f0 = prev + 8, *f1 = curr + 8;
+    float c[3] = {f0[1] * f1[2] - f0[2] * f1[1], f0[2] * f1[0] - f0[0] * f1[2], f0[0] * f1[1] - f0[1] * f1[0]};
+    *fwd_deg = angle_sc(len3(c), dot3(f0, f1)) * (180.0f / PI_F);
+}
 
 static int proj_persp(const float *p) { return fabsf(p[14]) > fabsf(p[15]); }
 
@@ -573,6 +590,8 @@ InterpResult interp_light_pos(const float v0[12], const float pv0[3], const floa
         dw[i] = w1[i] - w0[i];
     if (!finite3(w0) || !finite3(w1) || !finite3(dw))
         return light_out(INTERP_CUT_NONFINITE, pv1, out);
+    if (!(len3(dw) <= INTERP_RIGID_MAX_DIST)) /* the light jumped in world space (a respawn, a set switch) */
+        return light_out(INTERP_CUT_TELEPORT, pv1, out);
     alpha = clamp01(alpha);
     if (light_endpoint(v0, pv0, v1, pv1, view_a, alpha, out))
         return 0;
