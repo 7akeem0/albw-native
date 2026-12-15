@@ -79,6 +79,16 @@
  *      an incomplete combined framebuffer is never cached; a transfer to a display image without a framebuffer clears
  *      nothing, marks nothing shown and is made again; no write through texture 0 for an RTT surface without its
  *      texture; the ALBW_RENDER_DUMP readers never read framebuffer 0.
+ *  26. issue #102, on the scan-out path: a shown display whose resized image gets no framebuffer is not shown any more;
+ *      an incomplete display-image framebuffer keeps no name (the transfer into it is no copy and clears nothing).
+ *  27. alpha admission: refused alphas (NaN, infinities, <= 0, > 1); paired vs snapped (no previous frame, ineligible
+ *      previous, submission id gap, render_cfg_gen change, invalidation since the previous capture) with the reason
+ *      counted; an invalidation between seal and replay falls back whole; alpha 0.5 output == alpha 1 output == A; C after
+ *      a paired alpha 0.5 B is identical to C without B (fork, with test 3).
+ *  28. retirement stamps: a frame keeps its stamp through the rotation to previous; a paired replay stamps the previous
+ *      frame with its own fence, a snapped one does not.
+ *  29. ALBW_INTERP_ALPHA's debug present (interp_present_take): handed to the composite once per present, 0 after a failed
+ *      replay or another top buffer; screens[0..1] and canonical textures untouched; VERIFY compares first.
  */
 #define _GNU_SOURCE
 #include "../render.h"
@@ -90,6 +100,7 @@
 #include "../../platform/gl.h"
 
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -144,7 +155,7 @@ typedef struct {
     int deleted;
     int bound_once;          /* bound at least once (a fresh name's first bind is the rejectable one) */
 } MTex;
-typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; } MFbo;
+typedef struct { int alive, replay; GLuint color, depth; int draw_none, read_none; int bound_once; int incomplete; } MFbo;
 typedef struct {
     int alive, replay; uint8_t *b; size_t n; int bound_once;
     int immutable;   /* glBufferStorageEXT: the store cannot be re-specified (glBufferData: GL_INVALID_OPERATION) */
@@ -201,6 +212,7 @@ static int g_inject_fresh_vao_bind;     /* the next first bind of a fresh VAO na
 /* closure re-check #2 injections */
 static int g_inject_fresh_ab_bind;      /* the next first bind of a fresh buffer name to GL_ARRAY_BUFFER: rejected */
 static int g_inject_canon_incomplete = -1;   /* k >= 0: skip k status checks of non-replay FBOs, report the next incomplete */
+static int g_inject_incomplete_color_w;   /* w > 0: report the next non-replay FBO whose colour texture is w wide incomplete */
 static GLuint g_injected_incomplete;   /* ... the FBO it was reported for */
 static unsigned g_tex0_writes;   /* parameter / image writes through texture 0 (the default texture) */
 static unsigned g_reattach;   /* an FBO attachment re-pointed at another texture (the renderer attaches once per FBO) */
@@ -828,8 +840,16 @@ static GLenum mk_glCheckFramebufferStatus(GLenum t) {
         else if (!m->color && !g_gl_es && !m->draw_none) st = 0x8CDB;
         else if (!m->color && !g_gl_es && !m->read_none) st = 0x8CDC;
     }
+    if (g_inject_incomplete_color_w > 0 && f && f < MAXN && !g_fbo[f].replay && g_fbo[f].color && g_fbo[f].color < MAXN &&
+        g_tex[g_fbo[f].color].w == g_inject_incomplete_color_w) {
+        g_inject_incomplete_color_w = 0;
+        g_injected_incomplete = f;
+        g_fbo[f].incomplete = 1;
+        return 0x8CD6;
+    }
     if (g_inject_canon_incomplete >= 0 && f && f < MAXN && !g_fbo[f].replay && g_inject_canon_incomplete-- == 0) {
         g_injected_incomplete = f;
+        g_fbo[f].incomplete = 1;   /* a blit through it is rejected (GL_INVALID_FRAMEBUFFER_OPERATION) */
         return 0x8CD6;   /* GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT (injected: not a violation) */
     }
     if (st != 0x8CD5 && !(g_inject_fbo_incomplete && f && f < MAXN && g_fbo[f].replay)) g_incomplete++;
@@ -910,6 +930,7 @@ static void mk_BlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLin
     GLuint rf = G.read_fbo, df = G.draw_fbo;
     if (!rf || !df) g_default_fb_touch++;   /* the window's framebuffer read or written */
     if (!rf || !df || rf >= MAXN || df >= MAXN) return;
+    if (g_fbo[rf].incomplete || g_fbo[df].incomplete) { g_gl_error = 0x0506; return; }   /* incomplete: nothing copied */
     if (m & 0x4000) blit_one(g_fbo[rf].color, g_fbo[df].color, r, fl);
     if (m & 0x0100) blit_one(g_fbo[rf].depth, g_fbo[df].depth, r, fl);
 }
@@ -1585,7 +1606,7 @@ static int no_replay_bound(void) {
     return 1;
 }
 static int g_b_out_w = 400, g_b_out_h = 240;   /* the replay's scan-out size */
-static InterpStatus run_b(InterpFallback *why) {
+static InterpStatus run_b_at(float alpha, InterpFallback *why) {
     g_live_writes = g_replay_writes = g_b_draws = 0;
     g_hook_calls = 0;
     g_live_param_writes = 0;
@@ -1596,7 +1617,7 @@ static InterpStatus run_b(InterpFallback *why) {
     float ga0[16][4];
     memcpy(ga0, G.ga, sizeof ga0);
     uint64_t vao0 = vao_hash();
-    InterpStatus s = interp_replay_frame(1.0f, g_b_out_w, g_b_out_h, why);
+    InterpStatus s = interp_replay_frame(alpha, g_b_out_w, g_b_out_h, why);
     /* the generic attribute values (context state) and every VAO the replay did not create: exactly as found */
     CHECK(!memcmp(ga0, G.ga, sizeof ga0));
     CHECK(vao_hash() == vao0);
@@ -1606,6 +1627,7 @@ static InterpStatus run_b(InterpFallback *why) {
     for (int u = 0; u < 8; u++) CHECK(G.samp[u] == samp0[u]);
     return s;
 }
+static InterpStatus run_b(InterpFallback *why) { return run_b_at(1.0f, why); }
 
 /* the replay falls back, or reproduces exactly what canonical scanned out (invariant 1) */
 static uint64_t top_now(void) { return tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL)); }
@@ -1709,12 +1731,16 @@ static void test_sandbox_and_exactness(void) {
 typedef struct { uint64_t result, trace; Canon canon; unsigned draws; int ok; } CResult;
 /* end: render_frame_end between B (or its absence) and C; without it C's first command follows the replay
    directly and must not inherit any of B's GL state (programs, bindings, FBOs, VAOs, uniforms) */
-static void run_c_child(int with_b, int end, CResult *out) {
+/* half: B at alpha 0.5, paired with the previous frame (9) */
+static void run_c_child(int with_b, int end, int half, CResult *out) {
     g_failures = 0;
+    CHECK(captured_frame(9, 0) == 1);
+    render_frame_end();
     CHECK(captured_frame(10, 0) == 1);
     if (with_b) {
         InterpFallback why;
-        CHECK(run_b(&why) == INTERP_REPLAYED);
+        CHECK(run_b_at(half ? 0.5f : 1.0f, &why) == INTERP_REPLAYED);
+        CHECK(interp_last_admit() == (half ? INTERP_ADMIT_PAIRED : INTERP_ADMIT_IDENTITY));
         CHECK(g_live_writes == 0);
     }
     if (end) render_frame_end();
@@ -1733,20 +1759,23 @@ static void run_c_child(int with_b, int end, CResult *out) {
     out->ok = g_failures == 0;
 }
 static void test_c_identical_without_b(void) {
-    CResult *res = mmap(NULL, 4 * sizeof(CResult), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CResult *res = mmap(NULL, 8 * sizeof(CResult), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(res != MAP_FAILED);
     if (res == MAP_FAILED) return;
-    memset(res, 0, 4 * sizeof *res);
-    for (int k = 0; k < 4; k++) {   /* bit 0: with B; bit 1: no render_frame_end before C */
+    memset(res, 0, 8 * sizeof *res);
+    /* bit 0: with B; bit 1: no render_frame_end before C; bit 2: B at alpha 0.5 (paired) instead of 1 */
+    for (int k = 0; k < 8; k++) {
+        if ((k & 4) && !(k & 1)) continue;   /* no B: no alpha */
         fflush(stdout); fflush(stderr);
         pid_t pid = fork();
-        if (pid == 0) { run_c_child(k & 1, !(k & 2), &res[k]); fflush(stdout); fflush(stderr); _exit(0); }
+        if (pid == 0) { run_c_child(k & 1, !(k & 2), (k & 4) != 0, &res[k]); fflush(stdout); fflush(stderr); _exit(0); }
         int st = 0;
         waitpid(pid, &st, 0);
         CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }
-    for (int k = 0; k < 4; k += 2) {
-        const CResult *a = &res[k], *b = &res[k + 1];
+    for (int j = 0; j < 4; j++) {   /* without B (k) against B at alpha 1 (k + 1) and at alpha 0.5 (k + 5) */
+        int k = j & 2;
+        const CResult *a = &res[k], *b = &res[k + ((j & 1) ? 5 : 1)];
         CHECK(a->ok && b->ok);
         CHECK(a->draws > 0 && a->draws == b->draws);
         CHECK(a->trace == b->trace);
@@ -1756,7 +1785,132 @@ static void test_c_identical_without_b(void) {
         CHECK(a->canon.pend == b->canon.pend);
         CHECK(a->canon.sgen == b->canon.sgen && a->canon.cgen == b->canon.cgen);
     }
-    munmap(res, 4 * sizeof(CResult));
+    munmap(res, 8 * sizeof(CResult));
+}
+
+/* 27. alpha admission: alpha in (0, 1] or refused (canonical); below 1 the previous frame is paired with the current
+   one only when it is sealed and eligible, the ids are consecutive, both were captured under the same render_cfg_gen and
+   both pass the generation check - otherwise the replay snaps (the current frame exactly as at alpha 1) and counts why.
+   Phase 0 has no interpolation scopes: a paired replay's output is the alpha 1 output, which is canonical A */
+static void test_alpha_admission(void) {
+    InterpFallback why;
+    InterpPerf p0, p1;
+    interp_reset();
+    render_frame_end();
+    interp_perf_get(&p0);
+    /* no previous frame */
+    CHECK(captured_frame(600, 0) == 1);
+    uint64_t a = top_now();
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && why == INTERP_FB_NONE);
+    CHECK(interp_last_admit() == INTERP_ADMIT_SNAP_NO_PREV);
+    CHECK(tex_content(render_replay_disp_tex(0)) == a);
+    render_frame_end();
+    /* consecutive, same configuration: paired; output identical to alpha 1 and to A */
+    CHECK(captured_frame(601, 0) == 1);
+    a = top_now();
+    CHECK(run_b_at(1.0f, &why) == INTERP_REPLAYED);
+    CHECK(interp_last_admit() == INTERP_ADMIT_IDENTITY);
+    uint64_t disp1 = tex_content(render_replay_disp_tex(0)), out1 = tex_content(interp_replay_output_tex());
+    CHECK(disp1 == a && interp_replay_output_tex() != 0);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && why == INTERP_FB_NONE);
+    CHECK(interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(tex_content(render_replay_disp_tex(0)) == a);
+    CHECK(interp_replay_output_tex() != 0 && tex_content(interp_replay_output_tex()) == out1);
+    CHECK(run_b_at(1e-6f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(run_b_at(0.999f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    /* refused: not finite, or outside (0, 1] - the canonical frame, nothing published */
+    const float bad[] = {0.0f, -0.0f, -0.5f, 1.5f, 1.0000001f, NAN, INFINITY, -INFINITY};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        InterpPerf q0, q1;
+        interp_perf_get(&q0);
+        why = INTERP_FB_NONE;
+        CHECK(run_b_at(bad[i], &why) == INTERP_CANONICAL && why == INTERP_FB_ALPHA);
+        CHECK(interp_replay_output_tex() == 0);
+        interp_perf_get(&q1);
+        CHECK(q1.fallback[INTERP_FB_ALPHA] == q0.fallback[INTERP_FB_ALPHA] + 1 && q1.replayed == q0.replayed);
+    }
+    render_frame_end();
+    /* a frame in between (submission id gap) */
+    CHECK(captured_frame(603, 0) == 1);
+    a = top_now();
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_ID_GAP);
+    CHECK(tex_content(render_replay_disp_tex(0)) == a);
+    render_frame_end();
+    /* render_cfg_gen changed between the two captures */
+    interp_notify_cfg_change();
+    CHECK(captured_frame(604, 0) == 1);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_CFG_GEN);
+    render_frame_end();
+    CHECK(captured_frame(605, 0) == 1);   /* both under the new generation */
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    render_frame_end();
+    /* an invalidation between the previous frame's capture and the current one: the previous fails its check */
+    interp_notify_inval();
+    CHECK(captured_frame(606, 0) == 1);
+    a = top_now();
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_PREV_GENS);
+    CHECK(tex_content(render_replay_disp_tex(0)) == a);
+    render_frame_end();
+    /* an invalidation between the seal and the replay: the current frame itself is stale - the whole replay falls back */
+    CHECK(captured_frame(607, 0) == 1);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    bump_from_thread(0);
+    CHECK(run_b_at(0.5f, &why) == INTERP_CANONICAL && why == INTERP_FB_INVAL_GEN);
+    CHECK(interp_replay_output_tex() == 0);
+    render_frame_end();
+    /* an ineligible previous frame (no top output) */
+    interp_submission_begin(608);
+    game_frame(0);
+    CHECK(interp_submission_seal(0) == 0);
+    CHECK(captured_frame(609, 0) == 1);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_PREV_INELIGIBLE);
+    render_frame_end();
+    /* counted: paired vs snapped, by reason */
+    interp_perf_get(&p1);
+    CHECK(p1.paired == p0.paired + 5);
+    CHECK(p1.snapped == p0.snapped + 5);
+    CHECK(p1.admit[INTERP_ADMIT_PAIRED] == p0.admit[INTERP_ADMIT_PAIRED] + 5);
+    CHECK(p1.admit[INTERP_ADMIT_IDENTITY] == p0.admit[INTERP_ADMIT_IDENTITY] + 1);
+    for (int r = INTERP_ADMIT_SNAP_NO_PREV; r < INTERP_ADMIT_COUNT; r++) CHECK(p1.admit[r] == p0.admit[r] + 1);
+    FILE *f = tmpfile();
+    if (f) {   /* the perf report names them */
+        interp_perf_report(f);
+        long n = ftell(f);
+        char *buf = n > 0 ? calloc(1, (size_t)n + 1) : NULL;
+        if (buf) {
+            rewind(f);
+            CHECK(fread(buf, 1, (size_t)n, f) == (size_t)n);
+            CHECK(strstr(buf, "paired 5") != NULL || p0.paired != 0);
+            CHECK(strstr(buf, "prev-ineligible 1") != NULL || p0.admit[INTERP_ADMIT_SNAP_PREV_INELIGIBLE] != 0);
+            free(buf);
+        }
+        fclose(f);
+    }
+}
+
+/* 28. a frame's retirement stamp (the fence after the last replay that used it) survives its rotation to previous, and a
+   paired replay - which uses the previous frame as well - moves the previous frame's stamp to its own fence */
+static void test_alpha_prev_stamp(void) {
+    InterpFallback why;
+    InterpFrameInfo c, pv;
+    CHECK(captured_frame(620, 0) == 1);
+    CHECK(run_b(&why) == INTERP_REPLAYED);
+    CHECK(interp_debug_frame_info(0, &c) && c.last_replay_fence != 0);
+    uint64_t f620 = c.last_replay_fence;
+    render_frame_end();
+    CHECK(captured_frame(621, 0) == 1);
+    CHECK(interp_debug_frame_info(1, &pv) && pv.submission_id == 620 && pv.last_replay_fence == f620);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(interp_debug_frame_info(0, &c) && interp_debug_frame_info(1, &pv));
+    CHECK(c.last_replay_fence > f620 && pv.last_replay_fence == c.last_replay_fence);
+    uint64_t f621 = c.last_replay_fence;
+    render_frame_end();
+    /* a snapped replay does not use the previous frame: its stamp stays */
+    CHECK(captured_frame(623, 0) == 1);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_ID_GAP);
+    CHECK(interp_debug_frame_info(1, &pv) && pv.submission_id == 621 && pv.last_replay_fence == f621);
+    CHECK(interp_debug_frame_info(0, &c) && c.last_replay_fence > f621);
+    render_frame_end();
 }
 
 /* 4 (second half): reads of attachments from before the capture */
@@ -1886,9 +2040,35 @@ static void test_texture_retirement(void) {
     g_tp.active = 0;
     CHECK(captured_frame(41, 0) == 1);   /* a fresh capture names the mutated object and replays it */
     uint64_t top = tex_content(render_debug_display_tex((uintptr_t)g_disp_top, NULL));
+    /* GPT 6.3 Astra review of #136, F4: the previous frame (40) sealed eligible and lost eligibility only to an in-place
+       texture write after its seal. Pairing takes no texture from it (Phase 1: host metadata and its retained vertex
+       buffers only): paired, counted apart */
+    InterpPerf q0, q1;
+    interp_perf_get(&q0);
+    CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    interp_perf_get(&q1);
+    CHECK(q1.paired_prev_tex == q0.paired_prev_tex + 1);
+    CHECK(tex_content(render_replay_disp_tex(0)) == top);
     CHECK(run_b(&why) == INTERP_REPLAYED);
     CHECK(tex_content(render_replay_disp_tex(0)) == top);
     render_frame_end();
+    /* ... but a texture sampled and then written in place within the same submission fails that capture (truncated: no
+       closure, no uploaded vertices) even though its reason is TEX_MUTATED too: never paired with */
+    {
+        GLuint tx = render_debug_tex_gl(idx);
+        interp_submission_begin(42);
+        game_frame(0);
+        interp_texture_mutated(tx);
+        CHECK(interp_submission_seal((uintptr_t)g_disp_top) == 0);
+        CHECK(interp_debug_frame_info(0, &fi) && !fi.eligible && fi.why == INTERP_FB_TEX_MUTATED);
+        render_frame_end();
+        CHECK(captured_frame(43, 0) == 1);
+        interp_perf_get(&q0);
+        CHECK(run_b_at(0.5f, &why) == INTERP_REPLAYED && interp_last_admit() == INTERP_ADMIT_SNAP_PREV_INELIGIBLE);
+        interp_perf_get(&q1);
+        CHECK(q1.paired_prev_tex == q0.paired_prev_tex);
+        render_frame_end();
+    }
     g_fence_signaled = 0;
     g_fence_upto = g_fences;
 
@@ -3846,6 +4026,55 @@ static void test_rejected_transfer_seq(void) {
     render_display_unregister(g_rc2_disp);
 }
 
+/* issue #102 (1): a display that was shown, resized, whose replacement image gets no framebuffer. The old image (and
+   what it showed) is gone: the display is not shown until a copy into the new image succeeds (present_now clears the
+   screen instead of scanning out an image nothing was copied into) */
+static uint8_t g_i102_disp[TOP_W * TOP_H * 4], g_i102_disp2[TOP_W * TOP_H * 4];
+static void test_i102_resize_no_fbo(void) {
+    render_display_register(g_i102_disp, sizeof g_i102_disp, TOP_W, TOP_H, RFMT_RGBA8);
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 1);
+    CHECK(render_display_shown(g_i102_disp));
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    g_inject_fresh_fbo_bind = 0;   /* the resized image's framebuffer */
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_disp, TOP_W / 2, TOP_H / 2, RFMT_RGBA8, 0, 0) == 0);
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    (void)mk_glGetError();
+    CHECK(!render_display_shown(g_i102_disp));
+    /* the next copy makes the image again and shows it */
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_disp, TOP_W / 2, TOP_H / 2, RFMT_RGBA8, 0, 0) == 1);
+    CHECK(render_display_shown(g_i102_disp));
+    render_frame_end();
+    render_display_unregister(g_i102_disp);
+}
+
+/* issue #102 (2): a display image whose framebuffer is incomplete keeps no framebuffer name. The transfer into it is
+   not a copy: it reports failure, does not clear the source, does not mark the display shown, and the next transfer
+   makes the image again */
+static void test_i102_incomplete_display_fbo(void) {
+    render_display_register(g_i102_disp2, sizeof g_i102_disp2, TOP_W, TOP_H, RFMT_RGBA8);
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    unsigned mt = 0, fb = 0;
+    render_debug_surface_fbo((uintptr_t)g_main, 0, &mt);
+    uint64_t c0 = tex_content(mt);
+    g_inject_canon_incomplete = 0;   /* the display image's framebuffer (surface_alloc's completeness check) */
+    g_injected_incomplete = 0;
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_disp2, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 0);
+    CHECK(g_inject_canon_incomplete == -1 && g_injected_incomplete != 0);
+    g_inject_canon_incomplete = -1;
+    GLuint bad = g_injected_incomplete;
+    (void)mk_glGetError();
+    CHECK(bad && !g_fbo[bad].alive);   /* the incomplete framebuffer was deleted, its name not kept */
+    CHECK(tex_content(mt) == c0);      /* nothing was copied out of the source: not cleared */
+    CHECK(!render_display_shown(g_i102_disp2));
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_disp2, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 1);
+    CHECK(render_debug_display_tex((uintptr_t)g_i102_disp2, &fb) != 0 && fb != 0 && fb != bad);   /* made again */
+    CHECK(render_display_shown(g_i102_disp2));
+    render_frame_end();
+    render_display_unregister(g_i102_disp2);
+}
+
 /* closure re-check #2 (IMPORTANT 5): a render-to-texture surface whose texture could not be made, sampled: no sampler
    parameter is written through texture 0 */
 static void test_rc2_rtt_no_tex(void) {
@@ -4144,6 +4373,10 @@ static void test_perf(void) {
 static GLuint g_scr_fbo[2], g_scr_tex[2];
 static int g_scr_perturb = -1;   /* debug: this screen target changes after its scan-out (a scan-out-stage difference) */
 static int g_scr_unbound = -1;   /* debug: this screen is scanned out with no screen target bound (framebuffer 0) */
+static void (*g_prod_pre_probe)(void);   /* debug: runs after the scan-out / readback, before interp_producer_present */
+static void *g_prod_shown_top;           /* debug: the top buffer present_now reports shown (NULL: g_disp_top) */
+static int g_scr_may_clear;              /* debug: a failed scan-out is cleared as present_now does, not a CHECK failure */
+static int g_scr_scanned[2];             /* the last prod_present's render_scanout results */
 static int g_scr_keep_prev = -1;   /* #102: this screen's target bind is rejected (the previous screen's stays bound) */
 static void prod_corrupt_replay_screen(void) {   /* a wrong B in the presented replay target only */
     GLuint t = render_replay_screen_tex(0);
@@ -4173,10 +4406,21 @@ static void prod_present(void) {   /* sdk/gfx.c present_now: scan-out, the scree
             G.cmask = cm;
             G.cap_scissor = sc;
         }
-        if (g_scr_unbound != s) CHECK(render_scanout(s, s ? (void *)g_disp_bot : (void *)g_disp_top) == 1);
+        if (g_scr_unbound != s) {
+            g_scr_scanned[s] = render_scanout(s, s ? (void *)g_disp_bot : (void *)g_disp_top);
+            if (!g_scr_may_clear) CHECK(g_scr_scanned[s] == 1);
+            else if (!g_scr_scanned[s]) {   /* present_now: the screen is cleared instead */
+                static const float clr[4] = {0, 0, 0, 1};
+                GLuint cm = G.cmask;
+                G.cmask = 15;
+                mk_ClearBufferfv(0x1800 /* GL_COLOR */, 0, clr);
+                G.cmask = cm;
+            }
+        }
         if (g_scr_perturb == s) g_tex[g_scr_tex[s]].sym ^= 0x5CA7ull;
-        if (probe) interp_producer_screen(s, s ? (void *)g_disp_bot : (void *)g_disp_top);
+        if (probe) interp_producer_screen(s, s ? (void *)g_disp_bot : g_prod_shown_top ? g_prod_shown_top : (void *)g_disp_top);
     }
+    if (g_prod_pre_probe) g_prod_pre_probe();
     if (probe) interp_producer_present();
     mk_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -4276,22 +4520,23 @@ static void producer_wiring_child(void) {
     CHECK(id1 != 0 && !interp_capturing());
     CHECK(interp_debug_frame_info(0, &fi) && fi.sealed && fi.eligible && fi.submission_id == id1);
     CHECK(fi.cfg_gen == interp_cfg_gen());
-    /* a utility kick is aborted: the sealed frame stays current, nothing is left building */
+    /* a utility kick is aborted: the sealed frame stays current, nothing is left building, and its id goes back (ids
+       number canonical display kicks only) */
     uint32_t id2 = prod_frame(0, 0);
-    CHECK(id2 > id1 && !interp_capturing());
+    CHECK(id2 == id1 + 1 && !interp_capturing());
     CHECK(interp_debug_frame_info(0, &fi) && fi.submission_id == id1);
     CHECK(!interp_debug_frame_info(2, &fi));
     interp_producer_stats(&s1);
     CHECK(s1.opened == s0.opened + 2 && s1.sealed == s0.sealed + 1 && s1.eligible == s0.eligible + 1);
     CHECK(s1.not_display == s0.not_display + 1 && s1.probes == s0.probes);   /* no probe without VERIFY / PERF */
-    CHECK(s1.last_id == id2);
+    CHECK(s1.last_id == id1);
     /* review fix 1: the GFX serial moved but nothing was drawn into the top display (a zero-width transfer, a COPY
        the renderer skipped): aborted, never sealed */
     interp_producer_stats(&s0);
     uint32_t idz = prod_kind(0, PK_ZERO_B2L);
     uint32_t idc = prod_kind(0, PK_SKIPPED_COPY);
     interp_producer_stats(&s1);
-    CHECK(idz > id2 && idc > idz && !interp_capturing());
+    CHECK(idz == id1 + 1 && idc == id1 + 1 && s1.last_id == id1 && !interp_capturing());
     CHECK(s1.sealed == s0.sealed && s1.not_display == s0.not_display + 2);
     CHECK(interp_debug_frame_info(0, &fi) && fi.submission_id == id1);
     /* render_display_write_seq moves on a real copy into the display only */
@@ -4719,6 +4964,326 @@ static void run_child(void (*fn)(void)) {
     waitpid(pid, &st, 0);
     CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
+/* 29. ALBW_INTERP_ALPHA, the debug present: after an eligible seal the present replays the frame at that alpha and hands
+   replay_screen[0] to plat_end_frame's composite (interp_present_take) - consumed once, cleared at the frame's end, 0
+   after a failed replay or a present of another top buffer (the canonical target is composited). The canonical screen
+   targets and every canonical texture are exactly as the canonical scan-out left them. With VERIFY too: the alpha 1
+   compare first, the present after it. */
+static uint64_t g_pp_scr[2], g_pp_canon;
+static void pp_snapshot(void) {
+    for (int s = 0; s < 2; s++) g_pp_scr[s] = tex_content(g_scr_tex[s]);
+    g_pp_canon = canonical_textures_hash();
+}
+static void pp_bump_inval(void) { bump_from_thread(0); }
+static void present_alpha_child(void) {
+    InterpProducerStats s0, s1;
+    InterpPerf q0, q1;
+    float a = 0.0f;
+    /* ALBW_INTERP_ALPHA's parser */
+    CHECK(interp_parse_alpha("0.5", &a) && a == 0.5f);
+    CHECK(interp_parse_alpha("1", &a) && a == 1.0f);
+    CHECK(interp_parse_alpha("1e-3", &a) && a > 0.0f && a < 0.01f);
+    CHECK(interp_parse_alpha("1.0000000000000001", &a) && a == 1.0f);   /* 1.0 as a double: accepted as 1 (review F6) */
+    static const char *const bad[] = {"0", "-0", "-0.5", "1.5", "1.0001", "nan", "NaN", "inf", "-inf", "", "abc", "0.5x",
+                                      "0.5 ", "1e-60",
+                                      " 0.5", "\t1", "1.00000001"};   /* review: leading space; > 1 rounding to 1.0f */
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        a = 0.25f;
+        CHECK(!interp_parse_alpha(bad[i], &a) && a == 0.25f);
+    }
+    CHECK(!interp_parse_alpha(NULL, &a));
+
+    interp_set_enabled(1);
+    interp_debug_set_producer_modes(0, 0, "");
+    interp_debug_set_present_alpha(0.5f);
+    CHECK(interp_producer_wanted());
+    (void)interp_present_take();
+    /* the first frame (an id gap from the suite's frames: snapped) is presented */
+    interp_producer_stats(&s0);
+    uint32_t id1 = prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    CHECK(s1.present_replays == s0.present_replays + 1 && s1.presented == s0.presented + 1);
+    unsigned t1 = interp_present_take();
+    CHECK(t1 != 0 && t1 < MAXN && t1 == interp_replay_output_tex() && g_tex[t1].replay);
+    CHECK(t1 && t1 < MAXN && tex_content(t1) == tex_content(g_scr_tex[0]));   /* B's scan-out == the canonical target */
+    CHECK(interp_present_take() == 0);   /* consumed */
+    render_frame_end();
+    /* the next one is paired; the canonical screen targets and textures stay as the canonical scan-out left them */
+    g_prod_pre_probe = pp_snapshot;
+    uint32_t id2 = prod_frame(0, 1);
+    g_prod_pre_probe = NULL;
+    CHECK(id2 == id1 + 1 && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(tex_content(g_scr_tex[0]) == g_pp_scr[0] && tex_content(g_scr_tex[1]) == g_pp_scr[1]);
+    CHECK(canonical_textures_hash() == g_pp_canon);
+    unsigned t2 = interp_present_take();
+    CHECK(t2 != 0 && t2 < MAXN && tex_content(t2) == tex_content(g_scr_tex[0]));
+    interp_producer_stats(&s1);
+    CHECK(s1.present_admit[INTERP_ADMIT_PAIRED] >= 1);
+    render_frame_end();
+    /* not taken by a composite: gone at the frame's end, never shown by a later present */
+    prod_frame(0, 1);
+    render_frame_end();
+    CHECK(interp_present_take() == 0);
+    /* a failed replay (invalidated between the seal and the present): output 0, the canonical target is composited */
+    interp_producer_stats(&s0);
+    g_prod_pre_probe = pp_bump_inval;
+    prod_frame(0, 1);
+    g_prod_pre_probe = NULL;
+    interp_producer_stats(&s1);
+    CHECK(interp_replay_output_tex() == 0);
+    CHECK(interp_present_take() == 0);
+    CHECK(s1.present_replays == s0.present_replays + 1 && s1.presented == s0.presented);
+    CHECK(s1.present_fallbacks == s0.present_fallbacks + 1);
+    CHECK(s1.fallback[INTERP_FB_INVAL_GEN] == s0.fallback[INTERP_FB_INVAL_GEN] + 1);
+    render_frame_end();
+    /* the next frame: the previous one fails its generation check - snapped, still presented */
+    interp_producer_stats(&s0);
+    prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    CHECK(interp_last_admit() == INTERP_ADMIT_SNAP_PREV_GENS);
+    CHECK(s1.present_admit[INTERP_ADMIT_SNAP_PREV_GENS] == s0.present_admit[INTERP_ADMIT_SNAP_PREV_GENS] + 1);
+    CHECK(interp_present_take() != 0);
+    render_frame_end();
+    /* this present shows another top buffer than the sealed frame's: the canonical target */
+    interp_producer_stats(&s0);
+    g_prod_shown_top = g_disp_bot;
+    prod_frame(0, 1);
+    g_prod_shown_top = NULL;
+    interp_producer_stats(&s1);
+    CHECK(interp_present_take() == 0);
+    CHECK(s1.present_other_top == s0.present_other_top + 1 && s1.presented == s0.presented);
+    render_frame_end();
+    /* VERIFY and the debug present: the alpha 1 compare first, then the present */
+    interp_debug_set_producer_modes(1, 0, NULL);
+    prod_frame(0, 1);   /* a frame for the next one to pair with */
+    render_frame_end();
+    (void)interp_present_take();
+    interp_producer_stats(&s0);
+    interp_perf_get(&q0);
+    prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    interp_perf_get(&q1);
+    CHECK(s1.identical == s0.identical + 1 && s1.mismatched == s0.mismatched);
+    CHECK(q1.admit[INTERP_ADMIT_IDENTITY] == q0.admit[INTERP_ADMIT_IDENTITY] + 1);
+    CHECK(q1.admit[INTERP_ADMIT_PAIRED] == q0.admit[INTERP_ADMIT_PAIRED] + 1);
+    CHECK(interp_last_admit() == INTERP_ADMIT_PAIRED);   /* the present ran after the compare */
+    CHECK(interp_present_take() != 0);
+    CHECK(report_has("debug present: replays") && report_has(" published "));   /* handed to the composite (review F5) */
+    render_frame_end();
+    /* review: VERIFY and the debug present, the replay falls back - the identity probe and the present replay the same
+       frame, and the fallback reason is counted once for it (the present's in present_fallbacks) */
+    interp_producer_stats(&s0);
+    g_prod_pre_probe = pp_bump_inval;
+    prod_frame(0, 1);
+    g_prod_pre_probe = NULL;
+    interp_producer_stats(&s1);
+    CHECK(interp_present_take() == 0);
+    CHECK(s1.present_fallbacks == s0.present_fallbacks + 1);
+    CHECK(s1.fallback[INTERP_FB_INVAL_GEN] == s0.fallback[INTERP_FB_INVAL_GEN] + 1);
+    render_frame_end();
+    interp_debug_set_producer_modes(0, 0, NULL);
+    /* review: a utility kick (aborted, no frame) between two sealed frames is no frame in between - consecutive ids,
+       paired, not an id gap */
+    prod_frame(0, 1);
+    render_frame_end();
+    (void)interp_present_take();
+    InterpFrameInfo fa;
+    CHECK(interp_debug_frame_info(0, &fa) && fa.sealed);
+    interp_producer_stats(&s0);
+    prod_frame(0, 0);   /* a utility kick */
+    uint32_t idu = prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    CHECK(s1.not_display == s0.not_display + 1);
+    CHECK(idu == fa.submission_id + 1 && interp_last_admit() == INTERP_ADMIT_PAIRED);
+    CHECK(s1.present_admit[INTERP_ADMIT_PAIRED] == s0.present_admit[INTERP_ADMIT_PAIRED] + 1);
+    CHECK(s1.present_admit[INTERP_ADMIT_SNAP_ID_GAP] == s0.present_admit[INTERP_ADMIT_SNAP_ID_GAP]);
+    CHECK(interp_present_take() != 0);
+    render_frame_end();
+    /* a display kick in between that was not captured (here: hash-only, the producer numbers it but captures nothing)
+       is a canonical frame in between: it keeps its id, and the next frame snaps as an id gap */
+    prod_frame(0, 1);
+    render_frame_end();
+    (void)interp_present_take();
+    char hp[512];
+    final_hash_path(hp, sizeof hp, 9);
+    interp_set_enabled(0);
+    interp_debug_set_producer_modes(0, 0, hp);   /* hash-only: ids handed out, nothing captured */
+    CHECK(interp_producer_wanted());
+    prod_frame(0, 1);
+    interp_debug_set_producer_modes(0, 0, "");
+    remove(hp);
+    interp_set_enabled(1);
+    prod_frame(0, 1);
+    CHECK(interp_last_admit() == INTERP_ADMIT_SNAP_ID_GAP);
+    CHECK(interp_present_take() != 0);
+    render_frame_end();
+    /* review (coverage): a present texture not yet taken is gone after a replay, a present without a waiting frame, or
+       interp_reset - never a stale replay_screen[0] */
+    prod_frame(0, 1);
+    CHECK(interp_replay_frame(1.0f, 400, 240, NULL) == INTERP_REPLAYED && interp_present_take() == 0);
+    render_frame_end();
+    prod_frame(0, 1);
+    CHECK(!interp_producer_probe_due());
+    interp_producer_present();
+    CHECK(interp_present_take() == 0);
+    render_frame_end();
+    prod_frame(0, 1);
+    interp_reset();
+    CHECK(interp_present_take() == 0);
+    render_frame_end();
+    /* off: nothing presented */
+    interp_debug_set_producer_modes(0, 0, NULL);
+    interp_debug_set_present_alpha(0.0f);
+    interp_producer_stats(&s0);
+    prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    CHECK(s1.present_replays == s0.present_replays && interp_present_take() == 0);
+    render_frame_end();
+    /* ALBW_INTERP off: the alpha alone brackets nothing */
+    interp_set_enabled(0);
+    interp_debug_set_present_alpha(0.5f);
+    CHECK(!interp_producer_wanted());
+    CHECK(interp_producer_begin((uintptr_t)g_disp_top) == 0 && interp_present_take() == 0);
+    interp_debug_set_present_alpha(-1.0f);
+    interp_set_enabled(1);
+}
+static void test_present_alpha(void) { run_child(present_alpha_child); }
+
+/* 29 (GPT 6.3 Astra review of #136, F3): the kick's top transfer succeeds, then a whole-surface block copy of another
+   size into the top display re-creates its image, whose framebuffer cannot be made. Canonical skips that copy, the
+   display is not shown and present_now clears the top screen: the capture must not stand for it (ineligible), and the
+   debug present shows the canonical clear, never the earlier transfer's replay */
+static void present_failed_copy_child(void) {
+    InterpProducerStats s0, s1;
+    InterpFrameInfo fi;
+    interp_set_enabled(1);
+    interp_debug_set_producer_modes(0, 0, "");
+    interp_debug_set_present_alpha(0.5f);
+    prod_frame(0, 1);   /* a frame before: the next one is paired */
+    render_frame_end();
+    (void)interp_present_take();
+    interp_producer_stats(&s0);
+    uint32_t id = interp_producer_begin((uintptr_t)g_disp_top);
+    CHECK(id != 0);
+    game_frame(0);
+    CHECK(render_display_shown(g_disp_top));   /* the top transfer was copied */
+    g_inject_canon_incomplete = 0;   /* the re-created display image's framebuffer */
+    g_injected_incomplete = 0;
+    render_block_copy(g_rtt, g_disp_top, sizeof g_rtt);
+    CHECK(g_inject_canon_incomplete == -1 && g_injected_incomplete != 0);
+    g_inject_canon_incomplete = -1;
+    (void)mk_glGetError();
+    CHECK(!render_display_shown(g_disp_top));
+    InterpProducerKick k = prod_kick(1);
+    interp_producer_end(id, &k);
+    CHECK(interp_debug_frame_info(0, &fi) && fi.submission_id == id && fi.sealed);
+    CHECK(!fi.eligible && fi.why == INTERP_FB_MISSING_RESOURCE);
+    g_scr_may_clear = 1;
+    prod_present();
+    g_scr_may_clear = 0;
+    interp_producer_stats(&s1);
+    CHECK(g_scr_scanned[0] == 0);              /* canonical cleared the top screen */
+    CHECK(interp_present_take() == 0);         /* and the debug present shows that clear */
+    CHECK(s1.presented == s0.presented);
+    render_frame_end();
+    interp_debug_set_present_alpha(-1.0f);
+}
+static void test_present_failed_copy(void) { run_child(present_failed_copy_child); }
+
+/* 29 (GPT 6.3 Astra review of #136, F7): ALBW_INTERP_ALPHA itself, read from the environment as at process start (the
+   rest of test 29 uses the debug setter): with ALBW_INTERP=1 the present replays at that alpha (paired: below 1);
+   without ALBW_INTERP, or with an alpha outside (0, 1], nothing is presented */
+static void present_alpha_env_run(const char *interp, const char *alpha, int expect) {
+    InterpProducerStats s0, s1;
+    if (interp) setenv("ALBW_INTERP", interp, 1); else unsetenv("ALBW_INTERP");
+    setenv("ALBW_INTERP_ALPHA", alpha, 1);
+    interp_debug_cfg_reload();
+    interp_debug_set_present_alpha(-1.0f);   /* ALBW_INTERP_ALPHA's */
+    interp_debug_set_producer_modes(0, 0, NULL);
+    CHECK(interp_enabled() == (interp != NULL));
+    if (!interp) {
+        CHECK(!interp_producer_wanted());
+        return;
+    }
+    prod_frame(0, 1);   /* a frame for the next one to pair with */
+    render_frame_end();
+    (void)interp_present_take();
+    interp_producer_stats(&s0);
+    prod_frame(0, 1);
+    interp_producer_stats(&s1);
+    unsigned t = interp_present_take();
+    if (expect) {
+        CHECK(s1.present_replays == s0.present_replays + 1 && s1.presented == s0.presented + 1);
+        CHECK(s1.present_admit[INTERP_ADMIT_PAIRED] == s0.present_admit[INTERP_ADMIT_PAIRED] + 1);   /* alpha < 1 */
+        CHECK(t != 0);
+    } else {
+        CHECK(s1.present_replays == s0.present_replays && t == 0);
+    }
+    render_frame_end();
+}
+static void present_alpha_env_child(void) {
+    unsetenv("ALBW_INTERP_HASH");
+    unsetenv("ALBW_INTERP_VERIFY");
+    present_alpha_env_run("1", "0.5", 1);
+    present_alpha_env_run(NULL, "0.5", 0);   /* needs ALBW_INTERP=1 */
+    present_alpha_env_run("1", "1.5", 0);    /* not in (0, 1] */
+    present_alpha_env_run("1", "0.5", 1);
+}
+static void test_present_alpha_env(void) { run_child(present_alpha_env_child); }
+
+/* issue #102 (1) on the internal-scale and widescreen paths (GPT 6.3 Astra review of #136, F2): a shown display whose
+   image is re-created by render_set_scale / render_set_widescreen and gets no framebuffer. Its picture was not carried
+   across: not shown, not scanned out, until a copy into a working image succeeds. A later rescale that succeeds does
+   not show it again (nothing was copied into it). In a child: the scale and widescreen stay there */
+#define I102_RS_W 132   /* a display shape no other surface has (3:5, wide-shaped: widescreen re-creates it too) */
+#define I102_RS_H 220
+static uint8_t g_i102_rs_disp[I102_RS_W * I102_RS_H * 4];
+static int g_i102_rs_rows = 400;
+static void i102_rescale_toggle(int ws) {
+    if (ws) render_set_widescreen(g_i102_rs_rows = g_i102_rs_rows == 400 ? 427 : 400);
+    else render_set_scale(render_get_scale() == 1 ? 2 : 1);
+}
+static int i102_rs_xfer(void) {
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    return render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_i102_rs_disp, I102_RS_W, I102_RS_H, RFMT_RGBA8, 0, 0);
+}
+static void i102_rescale_case(int ws) {
+    render_display_register(g_i102_rs_disp, sizeof g_i102_rs_disp, I102_RS_W, I102_RS_H, RFMT_RGBA8);
+    CHECK(i102_rs_xfer() == 1);
+    CHECK(render_display_shown(g_i102_rs_disp));
+    i102_rescale_toggle(ws);
+    CHECK(render_display_shown(g_i102_rs_disp));   /* a rescale that succeeds carries the picture across */
+    /* the display image's new framebuffer is incomplete (the next rescale's: width I102_RS_W x the scale after it) */
+    int scale_after = ws ? render_get_scale() : render_get_scale() == 1 ? 2 : 1;
+    g_inject_incomplete_color_w = I102_RS_W * scale_after;
+    g_injected_incomplete = 0;
+    i102_rescale_toggle(ws);
+    CHECK(g_inject_incomplete_color_w == 0 && g_injected_incomplete != 0);
+    g_inject_incomplete_color_w = 0;
+    (void)mk_glGetError();
+    unsigned fb = 1;
+    CHECK(render_debug_display_tex((uintptr_t)g_i102_rs_disp, &fb) != 0 && fb == 0);   /* the injected one */
+    CHECK(!render_display_shown(g_i102_rs_disp));
+    CHECK(render_scanout(0, g_i102_rs_disp) == 0);
+    /* a rescale that succeeds now has nothing to carry across: still not shown */
+    i102_rescale_toggle(ws);
+    (void)mk_glGetError();
+    CHECK(render_debug_display_tex((uintptr_t)g_i102_rs_disp, &fb) != 0 && fb != 0);
+    CHECK(!render_display_shown(g_i102_rs_disp));
+    CHECK(render_scanout(0, g_i102_rs_disp) == 0);
+    /* the next copy shows it again */
+    CHECK(i102_rs_xfer() == 1);
+    CHECK(render_display_shown(g_i102_rs_disp));
+    CHECK(render_scanout(0, g_i102_rs_disp) == 1);
+    render_frame_end();
+    render_display_unregister(g_i102_rs_disp);
+}
+static void i102_rescale_child(void) {
+    i102_rescale_case(0);
+    i102_rescale_case(1);
+}
+static void test_i102_rescale_no_fbo(void) { run_child(i102_rescale_child); }
+
 static void test_final_canon_read_fallback(void) { run_child(final_canon_read_child); }
 static void test_final_pending_unpresented(void) { run_child(final_pending_child); }
 static void test_final_abandon_hash_line(void) { run_child(final_abandon_child); }
@@ -4790,6 +5355,8 @@ static int run_suite(void) {
     test_rc2_fog_tex_bind();      /* forks: each child's first fog draw */
     test_sandbox_and_exactness();
     test_c_identical_without_b();
+    test_alpha_admission();
+    test_alpha_prev_stamp();
     test_uncaptured_dependencies();
     test_concurrent_generations();
     test_texture_retirement();
@@ -4841,12 +5408,18 @@ static int run_suite(void) {
     test_rc2_attrib_snapshot();
     test_rc2_incomplete_fbo();
     test_rc2_display_no_fbo();
+    test_i102_resize_no_fbo();
+    test_i102_incomplete_display_fbo();
+    test_i102_rescale_no_fbo();   /* forks: the scale and widescreen changes stay in the child */
     test_rc2_rtt_no_tex();
     test_rejected_transfer_seq();
     test_fill_reused_address();
     test_mock_first_vertex();
     test_rc2_dump_no_fbo();
     test_producer_wiring();
+    test_present_alpha();
+    test_present_failed_copy();
+    test_present_alpha_env();
     test_final_canon_read_fallback();
     test_final_pending_unpresented();
     test_final_abandon_hash_line();
