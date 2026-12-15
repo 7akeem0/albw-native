@@ -185,7 +185,7 @@ an in-game save fixes it.
   build is best-effort since v0.5.0 (PR #96). See [AGENTS.md](AGENTS.md) and [native/SAVESTATES.md](native/SAVESTATES.md).
 - **Test harness:** `ALBW_ROUTE="at 60;load N;..."` (`load` is 0-based: user slot N = `load N-1`),
   `SDL_VIDEO_DRIVER=offscreen`, `ALBW_SHOT=<frames>` + `ALBW_SHOT_DIR`, `ALBW_KEEP_AFTER_SCANOUT=1`,
-  `ALBW_RECORD` / `ALBW_REPLAY`.
+  `ALBW_RECORD` / `ALBW_REPLAY` (they do not capture the item strip or the bottom menu: README).
 - **Releases:** bump `VERSION`, commit, then build `tools/make_release_appimage.sh` (podman/docker,
   Ubuntu 22.04 container) and `ALBW_JOBS=2 bash windows/build_windows.sh` (→ `build/ALBW-windows.zip`);
   optional Android APK via `ALBW_JOBS=2 packaging/android/build_apk.sh`; copy artifacts into
