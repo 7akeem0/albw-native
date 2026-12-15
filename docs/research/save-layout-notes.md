@@ -192,7 +192,7 @@ Each run used Sean's slot 6 on a copy, on the v0.6.0 `e661675b` Windows build co
 
 ## 6. External references (read only; oracles, not sources)
 
-- <https://albw.vitalya.me/> (`src/save.js`, `src/checks.js`): first showed us the block and CRC layout, the course-flag offset and the shared-flag rule. Each is now confirmed in the decomp (sections 1, 2 and 4). It has no licence file. Its check list says it is "derived from randomsalience/albw-archipelago and rickfay/z17-randomizer (GPL-2.0)". **Do not copy that list into this MIT repository.** Derive the checks from the ROM instead (section 3.2 shows this works for the Maiamai).
+- <https://albw.vitalya.me/> (`src/save.js`, `src/checks.js`): first showed us the block and CRC layout, the course-flag offset and the shared-flag rule. Each is now confirmed in the decomp (sections 1, 2 and 4). It has no licence file. Its check list says it is "derived from randomsalience/albw-archipelago and rickfay/z17-randomizer (GPL-2.0)". **Do not copy that list into this repository** (the site has no licence file). Derive the checks from the ROM instead (section 3.2 shows this works for the Maiamai).
 - <https://github.com/Brionjv/TLOZ-A-Link-Between-Worlds-Save-Editor> (MIT; `Form1.vb`): the item offsets in `tools/item_save.py`; `0x190` lost Maiamai; `0x4E0` "dungeon Maiamai" *(external, unchecked)*.
 - <https://github.com/rickfay/z17-randomizer> (GPL-2.0): `@Maiamai(scene[unq])` location names, used privately to sort the `ARG[1]` values into the categories of section 3.2; `Patch::Maiamai` rewrites `ARG[2]`. Nothing from it is in this repository.
 

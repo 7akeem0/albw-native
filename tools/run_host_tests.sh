@@ -135,7 +135,7 @@ import os, subprocess, sys
 
 TEXT_EXT = {".c", ".h", ".cpp", ".hpp", ".sh", ".py", ".yml", ".yaml", ".txt", ".md", ".html",
             ".json", ".xml", ".cfg", ".desktop", ".s", ".patch", ".java", ".svg"}
-TEXT_NAMES = {"VERSION", "AppRun", ".gitattributes", ".gitignore", "LICENSE"}
+TEXT_NAMES = {"VERSION", "AppRun", ".gitattributes", ".gitignore", "LICENSE", "LICENSE.MIT"}
 SHOW = 50
 
 def is_text(path):

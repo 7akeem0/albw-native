@@ -59,10 +59,9 @@ differing functions and every address in `native/`).
   AppImage ships SDL3 with both Wayland and X11 backends, falls back automatically from Wayland to
   X11 (issue #81), and keeps GL function pointers hidden from `.dynsym` so Steam's overlay works in
   Steam Deck Game Mode and Desktop Mode (issue #82).
-- **Windows (`ALBW-windows-v<version>-experimental.zip`):** Fully playable on Windows
+- **Windows (`ALBW-windows-v<version>.zip`; `-experimental.zip` up to v0.6.1):** Fully playable on Windows
   10 / 11 hardware (NVIDIA and AMD GPUs verified); the final post-boss cutscene crash (issue #69)
-  was fixed in v0.5.0. Still distributed
-  under the `-experimental.zip` package name. Earlier Windows boot/thread/save-state/pread/memory-reservation
+  was fixed in v0.5.0. Earlier Windows boot/thread/save-state/pread/memory-reservation
   issues are all resolved; includes opt-in one-click updates (`Esc > Support`), dual-motor rumble,
   HD texture packs, RecompLauncher support, and a Mesa software fallback for systems without OpenGL
   3.3. Save states do not transfer between Linux and Windows builds; in-game saves do.

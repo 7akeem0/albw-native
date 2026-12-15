@@ -206,7 +206,7 @@ save_inspect.py SAVE_DIR [--slot N] [--rom ROM.3ds] [--json] [--missing]
 
 ## 8. Data sources and licensing (not legal advice)
 
-This repository is MIT (`LICENSE`).
+This repository is GPL-2.0-or-later (`LICENSE`; earlier contributions MIT, `LICENSE.MIT`).
 
 | Source | Use |
 |---|---|

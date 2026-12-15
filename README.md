@@ -1,7 +1,7 @@
 # A Link Between Worlds – native PC port
 
-A native build of *The Legend of Zelda: A Link Between Worlds* (Nintendo 3DS) for Linux and Windows
-(plus experimental 32-bit ARM Linux and Android builds), made from decompiled game code (based on
+A native build of *The Legend of Zelda: A Link Between Worlds* (Nintendo 3DS) for Linux, Windows
+and Android (plus an experimental 32-bit ARM Linux build), made from decompiled game code (based on
 [albw-decomp-ai](https://github.com/7akeem0/albw-decomp-ai): see [Credits](#credits)). The game
 logic runs as real C on your PC; graphics, sound, input and files are rewritten with SDL3 + OpenGL.
 No emulator.
@@ -61,15 +61,14 @@ with `./build.sh`.
 
 ### Windows
 
-1. Download `ALBW-windows-v<version>-experimental.zip` from the [latest release](https://github.com/spacestate1/albw-native/releases/latest)
+1. Download `ALBW-windows-v<version>.zip` from the [latest release](https://github.com/spacestate1/albw-native/releases/latest)
    and unzip it (keep all files in the folder together).
 2. Put your decrypted European `.3ds` in the `roms\` folder (or next to `ALBW.exe`, or pick it in
    the file dialog on first start).
 3. Double-click `ALBW.exe` (or start with `ALBW.exe --rom path\to\game.3ds`).
 
-The Windows build is essentially fully playable on Windows 10 / 11 hardware, with one known crash
-issue remaining in the final post-boss cutscenes (issue #69; the credits and post-credits scene
-still play; it still ships under the `-experimental.zip` package name). It includes dual-motor
+The Windows build is fully playable on Windows 10 / 11 hardware (releases up to v0.6.1 named the
+package `-experimental.zip`). It includes dual-motor
 controller rumble, HD texture-pack support, RecompLauncher metadata (`recomplauncher.json`), a
 one-click updater in `Esc > Support` ([Updates](#updates)), and a bundled Mesa software OpenGL fallback for systems
 without an OpenGL 3.3 driver.
@@ -102,7 +101,7 @@ bottom panel (leased from gamescope), with its touchscreen. `ALBW_DRM_LEASE=<con
 `ALBW_TOUCH_DEVICE=/dev/input/eventN` set this by hand. `albw.sh` sets both from Armada's device
 profile.
 
-### Android (experimental)
+### Android
 
 Prebuilt Android APKs are not included in v0.3.0–v0.4.1 releases (the last prebuilt
 `ALBW-native-v0.2.32-armeabi-v7a.apk` is on the
@@ -372,9 +371,12 @@ output. Windowing, input and audio use [SDL3](https://www.libsdl.org/).
 
 ## License
 
-The port's own code (`native/`, `tools/`, `windows/`, scripts) is MIT: see [LICENSE](LICENSE). It
-does not cover the game or its data. The decompiled sources in `decomp/` come from albw-decomp-ai
-(and Ghidra), so the port's MIT license does not cover them. Upstream is MIT licensed (commit
+The port's own code (`native/`, `tools/`, `windows/`, scripts) is licensed under the GNU General
+Public License, version 2 or (at your option) any later version (GPL-2.0-or-later): see
+[LICENSE](LICENSE). Code contributed before the change to the GPL was released under the MIT
+license, whose notice is kept in [LICENSE.MIT](LICENSE.MIT). The license does not cover the game or
+its data. The decompiled sources in `decomp/` come from albw-decomp-ai (and Ghidra), so the port's
+license does not cover them. Upstream is MIT licensed (commit
 `74ea4a6a`), with acknowledgements (`cb02f2b5`) and fork credits (`2fd61a92`). The snapshot mixes
 matched sources from upstream `10a229df` that pass the port's gates with sources kept from the
 previous snapshot (`9b615ded`): see [decomp/README.md](decomp/README.md).
