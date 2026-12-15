@@ -105,6 +105,15 @@ suite_scripts_and_metadata() {
               packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh; do
         bash -n "$sh" || return 1
     done
+    # platform.c (and the files it #includes) builds without the renderer (native/assets/build.sh's viewer): every
+    # render/interp.c entry point it calls needs a weak default body there (AGENTS.md section 1), not a bare declaration
+    local fn missing=0
+    for fn in $(grep -ohE '\binterp_[a-z_]+\(' native/platform/platform.c native/platform/menu.c native/platform/qol_plat.c \
+                | sort -u | tr -d '('); do
+        grep -qE "^__attribute__\(\(weak\)\) [a-zA-Z_ ]+\*? ?${fn}\([^;]*\{" native/platform/platform.c \
+            || { echo "platform.c calls ${fn} without a weak default body" >&2; missing=1; }
+    done
+    [[ $missing == 0 ]] || return 1
     # Executable bit: tools/release.sh runs some scripts directly (not through bash), so they must stay
     # mode 100755 in git; an edit made from Windows can silently drop the bit. Reads the git index;
     # skipped when there is none (an unpacked tarball).
@@ -463,7 +472,44 @@ EOF
     SDL_CFLAGS=(-I"$TMP/sdl_stub")
 }
 
-# --- 3. Standalone render tests (spec_key, prog_cache, render_shadow, texpack_async) ---
+# interp_math.c is compiled into the game by tools/link.sh: every library function its object imports must
+# exist in windows/loader.c's import table (build_windows.sh "imports, all provided"), under the glibc 2.34
+# ceiling (make_release_appimage.sh; hypotf is GLIBC_2.35 on i386) and among tools/hf_thunks.py's Android
+# thunks. acosf, atan2f, hypotf and roundf fail at least one of those: keep to this list.
+interp_math_imports() {
+    local m=$1; shift
+    local allowed="sqrtf sinf cosf floorf memcpy memset memmove bcmp" f bad
+    for f in $allowed; do
+        grep -q "I(\"$f\"" windows/loader.c || { echo "interp_math imports: $f is not in windows/loader.c's import table"; return 1; }
+    done
+    for f in sqrtf sinf cosf floorf; do
+        grep -qE "\b$f\b" tools/hf_thunks.py || { echo "interp_math imports: $f has no tools/hf_thunks.py thunk"; return 1; }
+    done
+    local -a tgt=(-m"$m" "$@")
+    if [[ $(uname -s) == Darwin ]]; then
+        # i386 object like the game's (an SSE2-only CPU, so floorf / roundf stay calls as on Linux -m32);
+        # Darwin's clang keeps memcmp() == 0 as memcmp (Linux, the real gate, emits bcmp)
+        tgt=(-arch i386 -march=pentium4 -msse2 -mfpmath=sse -ffp-contract=off) m=32
+        allowed+=" memcmp"
+    fi
+    clang "${tgt[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -fno-stack-protector \
+        -c native/render/interp_math.c -o "$TMP/interp_math_imports$m.o" || return 1
+    # fail closed: an nm that fails or is missing must not read as "no imports"
+    local raw imports
+    raw=$(nm -u "$TMP/interp_math_imports$m.o") || { echo "interp_math imports: nm -u failed"; return 1; }
+    imports=$(awk '{print $NF}' <<<"$raw")
+    # Mach-O prefixes C symbols with an underscore; ELF does not (an ELF "_sinf" is not sinf)
+    [[ $(uname -s) == Darwin ]] && imports=$(sed 's/^_//' <<<"$imports")
+    # linker-provided, not library imports: the PIC base (_GLOBAL_OFFSET_TABLE_) and i386 pc thunks
+    imports=$(grep -vE '^_*(GLOBAL_OFFSET_TABLE_|x86\.get_pc_thunk\..*)$' <<<"$imports")
+    bad=$(grep -vxF -f <(tr ' ' '\n' <<<"$allowed") <<<"$imports")
+    [[ -z $bad ]] || { echo "interp_math.c ($m-bit) imports functions outside [$allowed]:"; echo "$bad" | sed 's/^/    /'; return 1; }
+    # positive control: interp_skel_eval's variable-size copy is a memcpy call on every target
+    grep -qx memcpy <<<"$imports" || { echo "interp_math imports: memcpy missing from the nm -u list (unreadable output?)"; return 1; }
+    echo "  interp_math.c ($m-bit) imports: $(tr '\n' ' ' <<<"$imports")"
+}
+
+# --- 3. Standalone render tests (spec_key, prog_cache, fogcmd, interp, render_shadow, interp_sandbox, texpack_async) ---
 suite_render_standalone() {
     # every glGetError of the renderer / platform layer goes through gl.h's gl_err_take / gl_err_drain (the
     # frame-interpolation capture window attributes errors whoever drains them): no other call may exist
@@ -483,6 +529,14 @@ suite_render_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/fogcmd.c native/render/test/fogcmd_test.c -o "$TMP/fogcmd_test$m" || return 1
         "$TMP/fogcmd_test$m" || return 1
+        # frame interpolation Phase 1 math core (SPEC-frame-interpolation section 6.2): the game's float model
+        # (single precision, no FMA contraction; SSE on x86 so 32-bit does not round through x87)
+        local -a fpm=(-ffp-contract=off)
+        case $(clang -m"$m" -dumpmachine) in x86_64*|i?86*) fpm+=(-msse2 -mfpmath=sse) ;; esac
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing "${fpm[@]}" \
+            native/render/interp_math.c native/render/test/interp_test.c -lm -o "$TMP/interp_test$m" || return 1
+        "$TMP/interp_test$m" || return 1
+        interp_math_imports "$m" "${fpm[@]}" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/test/fraglight_lut_test.c -lm -o "$TMP/fraglight_lut_test$m" || return 1
         "$TMP/fraglight_lut_test$m" || return 1
@@ -491,6 +545,13 @@ suite_render_standalone() {
             -lm -lpthread -o "$TMP/texpack_async_test$m" || return 1
         "$TMP/texpack_async_test$m" || return 1
         resolve_sdl_cflags "$m"
+        # GitHub #137: clang 20 enables -Wtentative-definition-incomplete-type by default; force it on here
+        # (newer clang has it off) for both the desktop and the Android / GLES flavour of render.c
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -Inative/include "${SDL_CFLAGS[@]}" native/render/render.c || return 1
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -DALBW_ANDROID -DALBW_GLES -Inative/include "${SDL_CFLAGS[@]}" \
+            native/render/render.c || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
             -Inative/include "${SDL_CFLAGS[@]}" \
             native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
@@ -545,6 +606,10 @@ suite_platform_standalone() {
     }
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
+    # GitHub #102: a layout-editor drag bumps the render configuration generation on every move, not only at mouse-up
+    awk '/case SDL_EVENT_MOUSE_MOTION:/ { m = 1 } m && /layout_edit_update\(/ { u = 1 } m && u && /interp_note_cfg_event\(INTERP_CFG_RESIZE\)/ { ok = 1 }
+         m && /return 1;/ && u { exit } END { exit !ok }' native/platform/platform.c \
+        || { echo "platform.c: the layout drag (MOUSE_MOTION) must bump INTERP_CFG_RESIZE" >&2; return 1; }
     for m in "${ARCHES[@]}"; do
         bash native/sdk/test/menu_control_test.sh "$m" || return 1
         if [[ "$m" == 32 ]]; then
@@ -789,6 +854,22 @@ suite_runtime_ss_compile() {
                   -msse2 -mfpmath=sse -ffp-contract=off -Inative/include)
         clang "${cf[@]}" -Werror -c native/runtime/ss_convert.c -o "$TMP/ss_convert_$m.o" || return 1
         clang "${cf[@]}" -c native/runtime/savestate.c -o "$TMP/savestate_$m.o" || return 1
+        # state byte streams: a huge section length cannot wrap the bounds checks (GitHub #119)
+        mkdir -p "$TMP/ssbuf" || return 1
+        sed -n '/ALBW_SSBUF_BLOCK_BEGIN/,/ALBW_SSBUF_BLOCK_END/p' native/runtime/pmem.c > "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        grep -q 'const void \*ss_get_section' "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_$m" || return 1
+        "$TMP/ssbuf_test_$m" || return 1
+        # the LSID section check (sdk/light.c), run before the game state is replaced (GitHub #119)
+        { echo '#include <stdlib.h>'
+          sed -n '/ALBW_LIGHT_SIDE_BEGIN/,/ALBW_LIGHT_SIDE_END/p' native/sdk/light.c
+          sed -n '/ALBW_LIGHT_SSCHECK_BEGIN/,/ALBW_LIGHT_SSCHECK_END/p' native/sdk/light.c; } > "$TMP/ssbuf/light_ss_block.inc" || return 1
+        grep -q 'int light_ss_check' "$TMP/ssbuf/light_ss_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/light_ss_check_test.c -o "$TMP/light_ss_check_test_$m" || return 1
+        "$TMP/light_ss_check_test_$m" || return 1
+        # savestate.c refuses a damaged renderer section before the write-back (GitHub #119)
+        awk '/render_pool_check\(pool, pn\)/ { c = NR } /2\. write back/ { w = NR } END { exit !(c && w && c < w) }' \
+            native/runtime/savestate.c || { echo "savestate.c: renderer section checks must run before the write-back" >&2; return 1; }
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         resolve_sdl_cflags "$m"
@@ -1005,7 +1086,7 @@ suite_lms() {
 
 run_suite "check_arm_ptrs" suite_arm_ptrs
 run_suite "scripts_and_metadata" suite_scripts_and_metadata
-run_suite "render_standalone (spec_key, prog_cache, fogcmd, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
+run_suite "render_standalone (spec_key, prog_cache, fogcmd, interp, fraglight_lut, render_shadow, interp_sandbox, texpack_async)" suite_render_standalone
 run_suite "platform_standalone (render_early, pacing, perfstats, update_ui, update_flow, update_install, rumble, readback)" suite_platform_standalone
 run_suite "linux_launch (GL symbol export / LD_PRELOAD interposition #82, video driver retry #81, AppImage update)" suite_linux_launch
 run_suite "layout (layout.cfg, window geometry)" suite_layout

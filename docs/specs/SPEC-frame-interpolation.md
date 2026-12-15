@@ -384,12 +384,16 @@ in `native/render/test/interp_test.c`:
      - Root bones (`parent >= nbones`): $W_{\text{root}}(\alpha) = \text{TRS\_SLERP}(W_0, W_1, \alpha)$.
      - Child bones in topological order (`parent < nbones`): compute exact parent-local transforms
        $L_0[b] = W_0[\text{parent}]^{-1} W_0[b]$ and $L_1[b] = W_1[\text{parent}]^{-1} W_1[b]$
-       (automatically invariant across all three H3D scale modes `0/1/2` — Standard, Maya SSC,
-       Softimage!), interpolate $L[b](\alpha) = \text{TRS\_SLERP}(L_0[b], L_1[b], \alpha)$, and
+       (exact for H3D scale mode `0` Standard, and for modes `1` Maya SSC and `2` Softimage only under a
+       uniformly scaled parent — for mode `2` a uniform accumulated parent scale, since `func_00677B90`
+       applies the componentwise accumulated scale to the unscaled world last; under a NON-uniformly
+       scaled parent both yield a sheared local, which cuts and snaps the skeleton — a known limitation,
+       shear is not interpolated), interpolate $L[b](\alpha) = \text{TRS\_SLERP}(L_0[b], L_1[b], \alpha)$, and
        reconstruct $W[b](\alpha) = W[\text{parent}](\alpha) \cdot L[b](\alpha)$.
      - Rebuild palette entry: smooth (`kind & 1`) $P_i(\alpha) = W[\text{bone}_i](\alpha) \cdot \text{inv\_bind}[\text{bone}_i]$;
        rigid $P_i(\alpha) = W[\text{bone}_i](\alpha)$. Guard singular parents ($|\det| < 10^{-6}$)
-       by snapping the skeleton group cleanly.
+       and child-local offset jumps (more than 4.0 world units through $W_1[\text{parent}]$, an animation
+       discontinuity) by snapping the skeleton group cleanly.
    - **Result:** Watertight joints AND rigid, zero-shrinkage 60° sword swings / spin attacks!
 5. **World-Recovered Fragment Lights (W2-M7 — Zero `sdk/light.c` Hooks, Zero Chord Error):**
    - For each `FL_POS` light recorded under pass `p` with known orthonormal producing view
@@ -499,6 +503,27 @@ cross-build save states are best-effort, AGENTS.md section 2.)
      DMA, audio) in between. Verify: (1) **B == A** pixel-identically at `alpha = 1.0`, (2) **C**
      is pixel-identical to a run without **B**, and (3) `ALBW_SHOT` / save thumbnails from
      canonical `screens[0..1]` are pixel-identical to interpolation OFF at arbitrary `alpha`.
+   - **Runtime producer wiring (Wave 2A):** `sdk/gfx.c` `albw_gfx_interp_begin` / `_end` bracket
+     exactly the render-then-present wrapper's early `00601390` (`sdk/render_early.c`). A bracketed
+     kick is sealed only when the renderer really wrote the top display image during it
+     (`render_display_write_seq` moved: a GL copy into it succeeded); a utility kick, a zero-size
+     transfer or a skipped copy is aborted. Submissions carry a monotonic id and `render_cfg_gen`,
+     bumped by cause through `interp_note_cfg_event` (presentation geometry: every window's drawable
+     pixel size, screen targets, window mode, single-screen flip, swap, preset; scale, widescreen,
+     zoom, same-build state load, Esc-menu and background pause, display buffer or window display
+     change). All of it is inert unless `ALBW_INTERP=1` (or `ALBW_INTERP_HASH`). SDL frontend only
+     for now (the Qt frontend has no SDL GL context; `ALBW_INTERP=1` there logs one line).
+     The real-game gate runs as debug probes at the present that shows the sealed frame (`present_now`,
+     after the game's display critical section, right after the canonical scan-out):
+     `ALBW_INTERP_VERIFY=1` compares the replay's scan-out (`replay_screen[0]`) with the top screen
+     target canonical `render_scanout` drew (same size and rotation; `ALBW_INTERP_VERIFY_DUMP=<dir>`
+     for mismatch PPMs, created exclusively), `ALBW_INTERP_HASH=<file>` hashes both screen targets
+     after the canonical scan-out per submission (identical, complete files from an
+     interpolation-off run and a verify run of the same `ALBW_REPLAY` input = C unaffected by B) and
+     `ALBW_INTERP_PERF=1` reports probe replay cost and fallback reasons on the real loop. Failed
+     readbacks, write errors and sealed frames never presented are hard failures
+     (`interp-verify-fail:` / `interp-hash-fail:` records, `status=INCOMPLETE` summaries).
+     `ALBW_RENDER_EARLY=0` has no producer.
 3. **Phase 1 PR — Submission-Scoped Provenance & Hierarchy/World-Light Math:**
    - Deliverables: independent pass/model/palette/material scopes, submission-owned host metadata
      (zero op-pool growth), `func_00676BF4` parent-local hierarchy skinning, `V_prod^-1`

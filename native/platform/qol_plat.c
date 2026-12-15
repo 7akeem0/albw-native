@@ -244,6 +244,7 @@ static __attribute__((noinline)) void qol_bg_pause_wait(void) {
     SDL_Event keep[128];
     int nkeep = 0;
     fprintf(stderr, "background: paused (no window has focus)\n");
+    interp_note_cfg_event(INTERP_CFG_PAUSE);
     plat_rumble_pause_set(RMB_PAUSE_FOCUS, 1);
     aud_out_set_mute(1);
     while (!g_quit_req) {
@@ -279,6 +280,7 @@ static __attribute__((noinline)) void qol_bg_pause_wait(void) {
     plat_qol_bg_sync();
     plat_rumble_focus_sync();
     pace_restart();     /* the paused time is not late frames */
+    interp_note_cfg_event(INTERP_CFG_PAUSE);
     fprintf(stderr, "background: resumed\n");
 }
 

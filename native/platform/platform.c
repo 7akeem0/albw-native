@@ -9,7 +9,11 @@ __attribute__((weak)) void albw_sched_block_end(void) {}
 /* the same for the renderer (native/render/render.c: internal resolution) and the profiler
  * (native/runtime/prof.c), which builds without them (asset viewer, render tests) lack */
 #include "../render/render.h"
+#include "../render/interp.h"   /* render_cfg_gen bumps (interp_note_cfg_event): resize, zoom, pause, display */
 #include "../render/prog_cache.h"
+/* render/interp.c's render_cfg_gen bumps: no-ops in builds without the renderer (asset viewer) */
+__attribute__((weak)) void interp_note_cfg_event(InterpCfgEvent ev) { (void)ev; }
+__attribute__((weak)) int interp_note_present_geom(const int *sig, int n) { (void)sig; (void)n; return 0; }
 __attribute__((weak)) int render_ready(void) { return 0; }
 __attribute__((weak)) int render_get_scale(void) { return 1; }
 __attribute__((weak)) void render_set_scale(int scale) { (void)scale; }
@@ -495,8 +499,8 @@ static const char *BLIT_VS =
     "uniform vec4 rect; out vec2 uv;\n"
     "void main(){ vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = p;\n"
     "  gl_Position = vec4(rect.xy + p * rect.zw, 0, 1); }\n";
-/* Picture adjustment (layout.cfg brightness / contrast, Esc > Video): pic = (brightness - 1, contrast - 1,
- * colour-vision mode), so an unset uniform (0, 0, 0) changes nothing (the DRM lease uses
+/* Picture adjustment (layout.cfg brightness / contrast, Esc > Display): pic = (brightness - 1, contrast - 1,
+ * colour-vision mode), so an unset uniform (0, 0, 0) changes nothing (selector.c and the DRM lease share
  * BLIT_FS without it). The colour-vision correction (layout.cfg color_vision, qol.h) runs after it. */
 #define PIC_GLSL "uniform vec3 pic;\n" QOL_CVD_GLSL \
     "vec3 pic_adjust(vec3 c){\n" \
@@ -828,6 +832,7 @@ static int s2_active(void);
 static void s2_apply(void);
 static void s2_draw(void);
 static int s2_touch(int *tx, int *ty);
+static int s2_geom(int *w, int *h);
 #endif
 
 /* ------------------------------------------------------------------ leased bottom panel (drmlease.h)
@@ -1353,7 +1358,7 @@ static void plat_place_bottom(void) {
     SDL_SetWindowPosition(win_bottom, x, y);
 }
 
-/* Swap intervals (layout.cfg vsync, Esc > Video > VSync; --no-vsync turns it off for the run): only one
+/* Swap intervals (layout.cfg vsync, Esc > Display > VSync; --no-vsync turns it off for the run): only one
  * window waits for vsync (the top one, or the bottom one while the top is hidden); the other presents
  * immediately (interval 0), so two swaps per frame never wait twice.
  *   off   interval 0: the 60 Hz software pacer alone (plat_end_frame, pace_to)
@@ -1426,6 +1431,7 @@ static void plat_apply_vsync(void) {
  * the name entry's event loops): vsync follows the primary window's display and its refresh rate.
  * noinline: menu_event is inlined into plat_end_frame (whose stack frame must not change) */
 static __attribute__((noinline)) void plat_check_display_vsync(void) {
+    interp_note_cfg_event(INTERP_CFG_DISPLAY);
     if (plat_refresh_hz(plat_vsync_window()) != g_vsync_hz) plat_apply_vsync();
 }
 
@@ -1595,6 +1601,7 @@ static void plat_layout_title(void) {
 }
 
 static void plat_layout_changed(void) {
+    interp_note_cfg_event(INTERP_CFG_RESIZE);   /* screen placement / layout setting changed */
     plat_layout_update();
     plat_layout_title();
     if (layout_save(&g_layout_cfg, NULL)) fprintf(stderr, "layout: cannot save %s\n", layout_default_path());
@@ -1714,7 +1721,7 @@ static __attribute__((noinline)) void title_composite(const Layout *l) {
  * is not shown. Each slot (the round X and Y slots, the B sword) is drawn as a round icon cut out of
  * the bottom screen's target, with its small button-letter badge, in a row in the bottom-right
  * corner of the top screen, left of the game's A-button prompt ("Pick up", "Throw", ...); the
- * wood around the slots is left out (layout.cfg ss_items, Esc > Video > Items shown). Hidden while a
+ * wood around the slots is left out (layout.cfg ss_items, Esc > Screens > Corner X/Y/B HUD items). Hidden while a
  * game text box (talk, sign, item get) covers that corner (sdk/lyt.c albw_ui_corner_frame).
  * Slot positions on the bottom screen (3DS pixels, y down) from the game's own screen. A slot is
  * drawn only while it holds an item (its inside is not one flat colour and not dimmed by a
@@ -1998,7 +2005,7 @@ static void plat_single_screen_set(int on) {
     plat_layout_changed();
     fprintf(stderr, "layout: single-screen mode %s\n", on ? "on (Tab / right-stick click: bottom menu)" : "off");
 }
-/* widescreen (layout.cfg widescreen, F10, Esc menu > Screens): a 16:9 top screen. The renderer
+/* widescreen (layout.cfg widescreen, F10, Esc menu > Display): a 16:9 top screen. The renderer
  * draws the top screen LAYOUT_WIDE_TOP_W wide and the game widens its projections to match
  * (render.c albw_ws_factor): more of the world at the sides, nothing stretched. */
 static int g_ws_pending;   /* 1 off, 2 on: applied between frames (plat_frame_end_hook) */
@@ -2053,7 +2060,9 @@ static void plat_zoom_key(int step) {
  * projections (pumping events can happen mid-frame) */
 void albw_neighbour_terrain_frame(void) __attribute__((weak));   /* runtime/neighbour_terrain.c */
 void plat_frame_end_hook(void) {
-    g_view_zoom = (float)g_layout_cfg.zoom / 100.0f;
+    float z = (float)g_layout_cfg.zoom / 100.0f;
+    if (z != g_view_zoom) interp_note_cfg_event(INTERP_CFG_ZOOM);   /* projections change from the next frame */
+    g_view_zoom = z;
     /* zoom-out: load / drop / hide the terrain of the areas around the current one
      * (native/NEIGHBOUR_TERRAIN.md); between two game frames, like the save states */
     if (albw_neighbour_terrain_frame) albw_neighbour_terrain_frame();
@@ -2407,6 +2416,9 @@ static int plat_layout_event(const SDL_Event *e) {
             plat_layout_update();
             layout_edit_update(&g_layout_edit, &g_layout_cfg, &g_layout, e->motion.x * pd, e->motion.y * pd, (mod & SDL_KMOD_SHIFT) != 0,
                                (mod & SDL_KMOD_ALT) != 0);
+            /* the composited rectangles move with the drag, not at mouse-up (plat_layout_changed): a frame retained
+               before must not be shown in the new placement (#102). One atomic add */
+            interp_note_cfg_event(INTERP_CFG_RESIZE);
             return 1;
         }
         if (g_layout_editing) {
@@ -2522,7 +2534,7 @@ static uint32_t scripted_keys(void) {
  *   touch X Y [N]   touch the bottom screen at (X, Y) (0..319, 0..239) for N frames (default 6), then
  *                   1 frame off
  *   save S | load S save state slot S
- *   zoom P          Esc > Video > Zoom at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
+ *   zoom P          Esc > Display > Camera zoom out at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
  *   log             print Link's position
  *   quit            leave the game
  * Link's position: the object of the player update 001EA96C (albw_dbg_player), +0x30 x / y / z
@@ -2642,7 +2654,7 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
         sscanf(rest, " %63[^; ]", nm);
         route_saveset(nm);
         done = 1;
-    } else if (!strcmp(op, "zoom")) {   /* zoom <percent>: Esc > Video > Zoom (100 = off) */
+    } else if (!strcmp(op, "zoom")) {   /* zoom <percent>: Esc > Display > Camera zoom out (100 = off) */
         plat_zoom_set(atoi(rest));
         fprintf(stderr, "route: %s at f=%ld\n", step, g_plat_frames);
         done = 1;
@@ -3352,6 +3364,40 @@ static __attribute__((noinline)) void frame_pace(uint64_t now, uint64_t swap_ret
 #include "screen2.c"   /* the bottom screen on a second display */
 #endif
 
+/* frame interpolation (render/interp.h): once per presented frame, everything the presentation of a retained frame
+ * depends on here - each window's drawable pixel size (a separate window can change it at the same logical size), the
+ * screen targets, the window mode and which screen is up (a single-screen flip keeps every size), and on Android the
+ * second display's EGL surface (attached / resized with single-screen off changes the layout and nothing else here).
+ * Called after s2_apply. A change bumps render_cfg_gen. noinline: out of plat_end_frame's stack frame */
+static __attribute__((noinline)) void plat_interp_geom(void) {
+    int sig[20], n = 0;
+    for (int s = 0; s < 2; s++) {
+        int w = 0, h = 0;
+        SDL_Window *wn = plat_window_of(s);
+        if (wn) SDL_GetWindowSizeInPixels(wn, &w, &h);
+        sig[n++] = w;
+        sig[n++] = h;
+        sig[n++] = screens[s].w;
+        sig[n++] = screens[s].h;
+    }
+    sig[n++] = g_separate;
+    sig[n++] = plat_single_screen_active();
+    sig[n++] = g_layout_cfg.show_bottom;
+    sig[n++] = g_layout_cfg.swap;
+    sig[n++] = g_layout_cfg.preset;
+    sig[n++] = layout_separate_visible(&g_layout_cfg, SCREEN_TOP);
+    sig[n++] = layout_separate_visible(&g_layout_cfg, SCREEN_BOTTOM);
+#ifdef ALBW_ANDROID
+    {
+        int w = 0, h = 0;
+        sig[n++] = s2_geom(&w, &h);
+        sig[n++] = w;
+        sig[n++] = h;
+    }
+#endif
+    interp_note_present_geom(sig, n);
+}
+
 void plat_end_frame(void) {
     /* save / load state requests (keys, menu) run here: the main game thread still holds the app
      * core (released below for the swap). A load continues from the saved frame's same point. */
@@ -3389,6 +3435,7 @@ void plat_end_frame(void) {
 #ifdef ALBW_ANDROID
     s2_apply();   /* a second display's Surface came or went */
 #endif
+    plat_interp_geom();   /* after s2_apply: the second display's surface as this frame presents it */
     if (!g_separate) {
         plat_layout_update();
 #ifdef ALBW_DRM_LEASE

@@ -91,6 +91,7 @@
 #include "../platform/pacing.h"   /* the 60 Hz master clock (vcount / wait_vblank_paced) */
 #include "../platform/perf.h"     /* perf metrics scopes (render.c has the weak defaults; main thread only) */
 #include "../render/render.h"
+#include "../render/interp.h"   /* frame interpolation producer (albw_gfx_interp_begin / _end) */
 #include "../runtime/runtime.h"
 #include "../include/gptr.h" /* ALBW_GP: game pointer words (x86-64 low-4GB build) */
 #include "gfx_early.h"       /* render-then-present helpers (sdk/render_early.c) */
@@ -348,6 +349,7 @@ static bool on_gl_thread(void) { return SDL_GL_GetCurrentContext() != NULL; }
 
 static _Noreturn void quit_now(void) {
     gfx_log("window closed: exiting");
+    interp_producer_final_report(stderr);   /* ALBW_INTERP_VERIFY / ALBW_INTERP_HASH verdicts (nothing when off) */
     fflush(NULL);
     plat_shutdown();
     _exit(0);
@@ -365,16 +367,24 @@ static void pump(bool force) {
 
 /* GL thread, lock NOT held (plat_end_frame sleeps for the 60 Hz pacing) */
 static void present_now(float shown[2][4], const void *const shown_mem[2]) {
+    /* frame interpolation debug probes (render/interp.h): a sealed producer frame waits for this present. 0 unless
+       ALBW_INTERP_VERIFY / _PERF / _HASH; VERIFY / HASH then read the screen targets back as the scan-out left them
+       (inside the scan-out perf scope: the target is still bound), and the probes (a forced replay) run after that
+       scope, before plat_end_frame: this frame's untimed work, never the next frame's (perf_wiring_check M104) */
+    int probe = interp_producer_probe_due();
     albw_perf_scope_begin(PS_SCANOUT);
     for (int s = 0; s < 2; s++) {
         plat_begin_screen(s);
-        if (render_scanout(s, shown_mem[s])) continue; /* the GL image of the display buffer */
-        glDisable(GL_SCISSOR_TEST);
-        glDepthMask(GL_TRUE);
-        glClearColor(shown[s][0], shown[s][1], shown[s][2], 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        if (!render_scanout(s, shown_mem[s])) { /* render_scanout: the GL image of the display buffer */
+            glDisable(GL_SCISSOR_TEST);
+            glDepthMask(GL_TRUE);
+            glClearColor(shown[s][0], shown[s][1], shown[s][2], 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        }
+        if (probe) interp_producer_screen(s, shown_mem[s]);
     }
     albw_perf_scope_end(PS_SCANOUT);
+    if (probe) interp_producer_present();
     plat_end_frame();
     albw_perf_scope_begin(PS_FRAME_END);   /* runs after the swap and pacing: part of the next frame */
     render_frame_end();
@@ -1838,6 +1848,8 @@ __attribute__((noinline)) int albw_gfx_render_early_enabled(void) {
     if (g_early_on < 0) {
         const char *e = getenv("ALBW_RENDER_EARLY");
         g_early_on = !(e && e[0] == '0' && e[1] == 0);
+        if (!g_early_on && interp_producer_wanted())
+            gfx_log("ALBW_RENDER_EARLY=0: no frame interpolation producer (ALBW_INTERP / ALBW_INTERP_HASH capture nothing)");
     }
     return g_early_on;
 }
@@ -1901,4 +1913,45 @@ __attribute__((noinline)) void albw_gfx_mark_early_submission(uint32_t top_dbuf_
                 (double)r_max / 1e6, (unsigned long long)r_off,
                 (unsigned long long)r_n, (unsigned)top_dbuf_id, (unsigned)bot_dbuf_id);
     }
+}
+
+/* frame interpolation producer (gfx_early.h): host-side state only (this object is not saved) */
+static uint64_t g_interp_top_ser0;   /* the top buffer's transfer serial before the bracketed kick */
+
+__attribute__((noinline)) uint32_t albw_gfx_interp_begin(uint32_t top_dbuf_id) {
+    if (!on_gl_thread()) {
+        /* the producer is SDL-frontend only: the Qt frontend's QOpenGLContext is no SDL GL context, so it never opens
+           a bracket (getenv only here: the producer's own settings are read on the GL thread) */
+        static int told;
+        const char *e = getenv("ALBW_INTERP");
+        if (!told && e && *e && strcmp(e, "0") != 0) {
+            told = 1;
+            gfx_log("ALBW_INTERP: no SDL GL context on the frame producer's thread (frame interpolation is SDL-frontend "
+                    "only; the Qt frontend is not supported yet): off");
+        }
+        return 0;
+    }
+    if (!interp_producer_wanted()) return 0;
+    lock();
+    const DisplayBuffer *b = dbuf_find(top_dbuf_id);
+    g_interp_top_ser0 = b && b->written ? b->serial : 0;
+    uintptr_t top_mem = b ? (uintptr_t)b->mem : 0;
+    unlock();
+    return interp_producer_begin(top_mem);
+}
+
+__attribute__((noinline)) void albw_gfx_interp_end(uint32_t sub, uint32_t top_dbuf_id, uint32_t bot_dbuf_id) {
+    if (!sub) return;
+    InterpProducerKick k;
+    memset(&k, 0, sizeof k);
+    lock();
+    const DisplayBuffer *t = dbuf_find(top_dbuf_id);
+    const DisplayBuffer *b = bot_dbuf_id ? dbuf_find(bot_dbuf_id) : NULL;
+    k.top_mem = t ? (uintptr_t)t->mem : 0;
+    k.top_fresh = t && t->written && t->serial != g_interp_top_ser0;
+    k.bot_mem = b ? (uintptr_t)b->mem : 0;
+    k.bot_fresh = b && b->written;   /* the wrapper swaps the bottom only when this kick wrote it (informational) */
+    unlock();
+    plat_screen_size(0, &k.out_w, &k.out_h);
+    interp_producer_end(sub, &k);
 }
