@@ -70,14 +70,15 @@ int qol_replay_next(QolReplay *r, QolFrame *f, float mark[3]);
 /* distance in the ground plane and height; 1 = beyond tol */
 int qol_mark_diverged(const float want[3], const float got[3], float tol, float *dist);
 
-/* The controller's item strip (ZL / ZR) and bottom menu (SCREEN) are not in a recording: their handler
- * (native/sdk albw_menu_input) acts on the game before plat_poll hands the input to the recorder, and a
- * replay does not run it. ALBW_RECORD prints QOL_REC_MENU_START when it starts and QOL_REC_MENU_USED (the
- * recorded frame count) the first time either is open while recording. The recording format is unchanged. */
+/* The controller's item strip (ZL / ZR) and bottom menu (SCREEN) are not fully in a recording: their
+ * handler (native/sdk albw_menu_input) acts on the game directly before plat_poll hands the input to the
+ * recorder (only the touches it makes are recorded, as plain touches), and a replay does not run it.
+ * ALBW_RECORD prints QOL_REC_MENU_START when it starts and QOL_REC_MENU_USED (the recorded frame count) the
+ * first time either is open while recording. The recording format is unchanged. */
 #define QOL_REC_MENU_START "record: warning: the item strip (ZL / ZR) and the bottom menu (SCREEN) are " \
-    "not recorded; a replay of a run that uses them diverges where they were used"
+    "not fully recorded; a replay of a run that uses them diverges where they were used"
 #define QOL_REC_MENU_USED "record: warning: the item strip or bottom menu was used at recorded frame %ld; " \
-    "its actions are not in the recording, so a replay diverges from here (said once)"
+    "the recording does not hold all it did, so a replay diverges from here (said once)"
 /* 1 the first time it is called with `used` set (print QOL_REC_MENU_USED), else 0; *warned remembers it */
 int qol_rec_menu_used(int *warned, int used);
 

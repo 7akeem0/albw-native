@@ -19,7 +19,9 @@ static float vp_px, vp_py, vp_pr;   /* circle pad centre / radius (pixels) */
 static int vp_portrait;
 static int vp_shown = -1;   /* what the last vpad_layout used (vpad_poll: re-layout when it changes) */
 static int vp_ww, vp_wh;
-static struct { SDL_FingerID id; int what; float x, y; } vp_f[VP_MAXF];
+/* what: the control under the finger (a button index, VP_PAD, VP_STYLUS, -1); first: what it touched down on.
+ * Indexes outlive a re-layout (every poll), so a button that comes and goes (SCREEN) is added last. */
+static struct { SDL_FingerID id; int what, first; float x, y; } vp_f[VP_MAXF];
 static int vp_nf;
 static int vp_menu_tap;   /* the MENU button was touched (taken by vpad_menu_tap) */
 static int vp_screen_tap; /* the SCREEN button was touched (taken by vpad_screen_tap) */
@@ -110,15 +112,16 @@ static void vpad_layout(int ww, int wh, Layout *l) {
     vp_add(side * 0.5f, 0.10f * h, side * 0.75f, 0.10f * h, KEY_L, "L", 0);
     vp_add_act(side * 0.5f, 0.22f * h, side * 0.45f, 0.08f * h, 0, "MENU", 0, VP_MENU);
     vp_add(w - side * 0.5f, 0.10f * h, side * 0.75f, 0.10f * h, KEY_R, "R", 0);
-    /* single-screen mode: SCREEN under R (as MENU is under L), sized like Select / Start. Start no longer
-     * brings the bottom screen up, so without it a touch-only player could not reach it; it does what the
-     * SCREEN binding does (plat_poll). Not in portrait (both screens shown) or with a second display. */
-    if (g_layout_cfg.single_screen && !s2_active())
-        vp_add_act(w - side * 0.5f, 0.22f * h, side * 0.6f, 0.08f * h, 0, "SCREEN", 0, VP_SCREEN);
     vp_px = side * 0.5f, vp_py = 0.55f * h, vp_pr = 0.30f * s;
     vp_face(w - side * 0.5f, 0.55f * h, 0.13f * s, 0.23f * s);
     vp_add(side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_SELECT, "SELECT", 0);
     vp_add(w - side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_START, "START", 0);
+    /* single-screen mode: SCREEN under R (as MENU is under L), sized like Select / Start. Start no longer
+     * brings the bottom screen up, so without it a touch-only player could not reach it; it does what the
+     * SCREEN binding does (plat_poll). Not in portrait (both screens shown) or with a second display.
+     * Last in vp_btn: a held finger keeps its button when SCREEN comes or goes. */
+    if (g_layout_cfg.single_screen && !s2_active())
+        vp_add_act(w - side * 0.5f, 0.22f * h, side * 0.6f, 0.08f * h, 0, "SCREEN", 0, VP_SCREEN);
 }
 
 /* the control under (x, y): a button index, VP_PAD, VP_STYLUS or -1 */
@@ -155,7 +158,7 @@ static int vpad_event(const SDL_Event *e) {
             vp_nf++;
         }
         vp_f[k].id = e->tfinger.fingerID;
-        vp_f[k].what = vp_hit(x, y, 1);
+        vp_f[k].what = vp_f[k].first = vp_hit(x, y, 1);
         if (vp_f[k].what >= 0 && vp_f[k].what < vp_nbtn) {   /* on touching it, not on sliding onto it */
             if (vp_btn[vp_f[k].what].act == VP_MENU) vp_menu_tap = 1;
             if (vp_btn[vp_f[k].what].act == VP_SCREEN) vp_screen_tap = 1;
@@ -312,7 +315,8 @@ static void vpad_draw(void) {
     for (int i = 0; i < vp_nbtn; i++) {
         const VBtn *b = &vp_btn[i];
         int down = (held & b->key) != 0;
-        for (int f = 0; f < vp_nf && b->act == VP_SCREEN; f++) down |= vp_f[f].what == i;   /* lit while held */
+        for (int f = 0; f < vp_nf && b->act == VP_SCREEN; f++)   /* lit while the finger that pressed it holds it */
+            down |= vp_f[f].what == i && vp_f[f].first == i;
         float ba = down ? a * 2.4f : a;
         UiCol bg = { 1.0f, 1.0f, 1.0f, ba };
         UiCol bd = { 1.0f, 1.0f, 1.0f, down ? 0.65f : a * 1.3f };

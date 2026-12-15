@@ -103,7 +103,7 @@ static void test_record_replay_roundtrip(void) {
  * recording, so the log says so when recording starts, and once more the first time either is used */
 static void test_record_menu_warning(void) {
     CHECK(strstr(QOL_REC_MENU_START, "warning") && strstr(QOL_REC_MENU_START, "item strip") &&
-          strstr(QOL_REC_MENU_START, "bottom menu") && strstr(QOL_REC_MENU_START, "not recorded"));
+          strstr(QOL_REC_MENU_START, "bottom menu") && strstr(QOL_REC_MENU_START, "not fully recorded"));
     CHECK(strstr(QOL_REC_MENU_USED, "warning") && strstr(QOL_REC_MENU_USED, "%ld"));
     int warned = 0;
     CHECK(qol_rec_menu_used(&warned, 0) == 0);   /* not used yet: nothing */

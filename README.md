@@ -188,9 +188,10 @@ Since v0.4.0 the Esc menu is a scalable, responsive interface grouped into six s
 One window shows one screen at a time – handy on a laptop, TV or the Steam Deck. Turn it on with
 **F9** (or `Esc > Screens`).
 
-- Click the **right stick** or press **Tab** (Android touch controls: the **SCREEN** button) to
-  open the bottom menu over the game.
+- Click the **right stick** or press **Tab** to open the bottom menu over the game.
   This also works in joined and separate windows. Press it again or use **B** to go back.
+  With Android's on-screen controls in landscape, the **SCREEN** button under R does the same in
+  this mode.
 - Use the **D-pad** or **left stick** to move and **A** to confirm. Hold **A** on the
   world switch once unlocked. Use **A** on a floor or scroll arrow in a dungeon.
   In Items, **A** assigns to **Y**. **X** and **Y**
@@ -233,8 +234,8 @@ everything – saves, save states, settings, screenshots, logs – is kept in it
 **Input recording and replay:** `ALBW_RECORD=<file>` records frame-by-frame input (with periodic
 position checkpoints); `ALBW_REPLAY=<file>` plays it back to reproduce runs or bugs. The controller's
 item strip (ZL / ZR) and bottom menu (SCREEN: Tab, right-stick click, or the Android SCREEN button)
-are not recorded: they act on the game before the input is recorded, and a replay does not run them,
-so a replay of a run that uses them diverges from that point. The log warns about this when a
+are not fully recorded: they act on the game directly before the input is recorded, and a replay
+does not run them, so a replay of a run that uses them diverges from that point. The log warns about this when a
 recording starts, and again the first time either is used during one.
 
 **Performance numbers in the log:** `albw.log` gets a `perf:` line with frame-time statistics from 10 s

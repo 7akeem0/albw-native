@@ -203,6 +203,56 @@ static void check_draw(void) {
     vpad_screen_tap();
 }
 
+/* a finger that slides onto SCREEN from another button neither fires it nor lights it (review nit 2) */
+static void check_slide(void) {
+    int s = find_btn("SCREEN"), r = find_btn("R");
+    if (s < 0 || r < 0) { CHECK(s >= 0 && r >= 0); return; }
+    SDL_FingerID id = t_finger++;
+    finger(SDL_EVENT_FINGER_DOWN, id, vp_btn[r].x, vp_btn[r].y);
+    CHECK(vpad_keys() == KEY_R);
+    finger(SDL_EVENT_FINGER_MOTION, id, vp_btn[s].x, vp_btn[s].y);
+    CHECK(vpad_keys() == 0);
+    float lit = -1, idle = -1;
+    vpad_draw();
+    for (int i = 0; i < t_nbox; i++) {
+        UiRect br = btn_rect(&vp_btn[s]), bl = btn_rect(&vp_btn[find_btn("L")]);
+        if (fabsf(t_box[i].r.x - br.x) < 0.01f && fabsf(t_box[i].r.y - br.y) < 0.01f) lit = t_box[i].a;
+        if (fabsf(t_box[i].r.x - bl.x) < 0.01f && fabsf(t_box[i].r.y - bl.y) < 0.01f) idle = t_box[i].a;
+    }
+    CHECK(lit > 0 && lit == idle);
+    finger(SDL_EVENT_FINGER_UP, id, vp_btn[s].x, vp_btn[s].y);
+    CHECK(vpad_screen_tap() == 0);
+}
+
+/* a held button stays the same button when SCREEN comes or goes under it (the layout is redone every poll,
+ * fingers keep a button index): a second display connecting or going, single-screen mode turned on (review
+ * nit 1) */
+static void check_held_across(int single0, int s2_0, int single1, int s2_1) {
+    static const char *const names[] = {"L", "R", "A", "B", "X", "Y", "SELECT", "START", "MENU"};
+    for (size_t n = 0; n < sizeof names / sizeof names[0]; n++) {
+        g_layout_cfg.single_screen = single0;
+        t_s2 = s2_0;
+        vp_nf = 0;
+        plat_layout_update();
+        int b = find_btn(names[n]);
+        CHECK(b >= 0);
+        if (b < 0) continue;
+        uint32_t key = vp_btn[b].key;
+        SDL_FingerID id = t_finger++;
+        finger(SDL_EVENT_FINGER_DOWN, id, vp_btn[b].x, vp_btn[b].y);
+        CHECK(vpad_keys() == key);
+        g_layout_cfg.single_screen = single1;
+        t_s2 = s2_1;
+        plat_layout_update();
+        CHECK(vpad_keys() == key);
+        CHECK(vp_f[0].what >= 0 && vp_f[0].what < vp_nbtn && !strcmp(vp_btn[vp_f[0].what].label, names[n]));
+        finger(SDL_EVENT_FINGER_UP, id, 0, 0);
+        vpad_menu_tap();
+        vpad_screen_tap();
+    }
+    t_s2 = 0;
+}
+
 static int tap_screen(uint32_t *keys, int *menu) {
     int s = find_btn("SCREEN");
     CHECK(s >= 0);
@@ -229,7 +279,14 @@ int main(void) {
             setup(ww, wh, 1, bottom);
             check_place();
             check_draw();
+            check_slide();
         }
+        snprintf(t_case, sizeof t_case, "%s held button, SCREEN comes and goes", sizes[n].name);
+        setup(ww, wh, 1, 0);
+        check_held_across(1, 0, 1, 1);   /* a second display connects: SCREEN goes */
+        check_held_across(1, 1, 1, 0);   /* ... and goes: SCREEN comes */
+        check_held_across(0, 0, 1, 0);   /* single-screen mode turned on */
+        check_held_across(1, 0, 0, 0);   /* ... and off */
         snprintf(t_case, sizeof t_case, "%s single-screen, bottom menu open", sizes[n].name);
         setup(ww, wh, 1, 0);
         t_overlay = 1;
