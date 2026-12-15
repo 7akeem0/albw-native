@@ -819,6 +819,7 @@ static int vpad_stick(int16_t *sx, int16_t *sy);
 static int vpad_touch(int *tx, int *ty);
 static void vpad_draw(void);
 static int vpad_menu_tap(void);
+static int vpad_screen_tap(void);
 static void vpad_poll(void);
 static int vpad_portrait_both(void);
 /* the bottom screen on a second display (screen2.c, #included after vpad.c) */
@@ -2792,6 +2793,7 @@ int plat_poll(void) {
 #ifdef ALBW_ANDROID
     vpad_poll();   /* touch_controls auto: a controller came or went */
     if (vpad_menu_tap()) in.menu = 1;   /* the MENU button of the on-screen controls */
+    if (vpad_screen_tap()) in.screen = 1;   /* their SCREEN button (single-screen landscape): the SCREEN binding */
 #endif
     if (quit_ev || in.menu) {
         static int esc_quits = -1;

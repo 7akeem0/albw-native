@@ -522,6 +522,17 @@ suite_platform_standalone() {
     # single-screen SCREEN flip decision (ALBW_SSFLIP_BLOCK: a bottom screen shown by hand goes back in the field)
     sed -n '/ALBW_SSFLIP_BLOCK_BEGIN/,/ALBW_SSFLIP_BLOCK_END/p' native/platform/platform.c > "$TMP/ssflip_block.inc" || return 1
     grep -q 'static int ss_screen_flips' "$TMP/ssflip_block.inc" || return 1
+    # Android: plat_poll hands the on-screen SCREEN button (vpad.c) to the SCREEN binding's path, after
+    # input_update (which rewrites in.screen) and before the single-screen flip decision (vpad_test below)
+    awk '/^int plat_poll\(void\)/,/^}/' native/platform/platform.c > "$TMP/plat_poll.c" || return 1
+    local upd_ln tap_ln flip_ln
+    upd_ln=$(grep -n 'input_update(&in' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    tap_ln=$(grep -n 'if (vpad_screen_tap()) in\.screen = 1;' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    flip_ln=$(grep -n 'ss_screen_flips(' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    [[ -n $upd_ln && -n $tap_ln && -n $flip_ln && $upd_ln -lt $tap_ln && $tap_ln -lt $flip_ln ]] || {
+        echo "plat_poll: 'if (vpad_screen_tap()) in.screen = 1;' must come after input_update and before ss_screen_flips" >&2
+        return 1
+    }
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
@@ -560,6 +571,11 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP" \
             native/platform/test/ss_flip_test.c -o "$TMP/ss_flip_test$m" || return 1
         "$TMP/ss_flip_test$m" || return 1
+        # Android on-screen controls: the SCREEN button of single-screen landscape (PR #133 A3), run through
+        # the real vpad.c layout / hit / event code, layout.c and ss_screen_flips (no SDL needed)
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Inative/platform -I"$TMP" \
+            native/platform/layout.c native/platform/ui_layout.c native/platform/test/vpad_test.c -lm -o "$TMP/vpad_test$m" || return 1
+        "$TMP/vpad_test$m" || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1

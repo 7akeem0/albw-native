@@ -114,7 +114,9 @@ On first start, choose your decrypted `.3ds`; it is copied into the app once (ab
 a 32-bit app: the phone must still run 32-bit apps (Pixel 6 and older, many other phones;
 GrapheneOS shows a warning, tap OK). On-screen buttons sit below the screens (configurable under
 `Esc > Screens > On-screen controls`: On / Auto / Off, plus `Second display` for dual-display
-handhelds such as the AYN Thor); MENU opens the same menu as Esc on PC. In-game saves carry over
+handhelds such as the AYN Thor); MENU opens the same menu as Esc on PC. In single-screen mode in
+landscape, the SCREEN button under R does what Tab does on PC (see Single-screen mode below), so the
+bottom screen stays in reach without a controller. In-game saves carry over
 between versions; save states do not.
 
 ## Controls & pause menu
@@ -186,7 +188,8 @@ Since v0.4.0 the Esc menu is a scalable, responsive interface grouped into six s
 One window shows one screen at a time – handy on a laptop, TV or the Steam Deck. Turn it on with
 **F9** (or `Esc > Screens`).
 
-- Click the **right stick** or press **Tab** to open the bottom menu over the game.
+- Click the **right stick** or press **Tab** (Android touch controls: the **SCREEN** button) to
+  open the bottom menu over the game.
   This also works in joined and separate windows. Press it again or use **B** to go back.
 - Use the **D-pad** or **left stick** to move and **A** to confirm. Hold **A** on the
   world switch once unlocked. Use **A** on a floor or scroll arrow in a dungeon.
