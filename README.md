@@ -231,7 +231,11 @@ everything – saves, save states, settings, screenshots, logs – is kept in it
 `ALBW_DATA_DIR=/any/folder`.
 
 **Input recording and replay:** `ALBW_RECORD=<file>` records frame-by-frame input (with periodic
-position checkpoints); `ALBW_REPLAY=<file>` plays it back to reproduce runs or bugs.
+position checkpoints); `ALBW_REPLAY=<file>` plays it back to reproduce runs or bugs. The controller's
+item strip (ZL / ZR) and bottom menu (SCREEN: Tab, right-stick click, or the Android SCREEN button)
+are not recorded: they act on the game before the input is recorded, and a replay does not run them,
+so a replay of a run that uses them diverges from that point. The log warns about this when a
+recording starts, and again the first time either is used during one.
 
 **Performance numbers in the log:** `albw.log` gets a `perf:` line with frame-time statistics from 10 s
 windows (fps, p50 / p95 / p99 frame time, 1% low, the worst frame and its cause, slow and late frames). It

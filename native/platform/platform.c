@@ -399,6 +399,7 @@ static void plat_qol_init(void);
 static void plat_qol_event(const SDL_Event *e);
 static int plat_qol_replaying(void);
 static void plat_qol_input(PlatInput *pi);
+static void plat_qol_rec_menu(int used);
 static void plat_qol_menu_opened(void);
 static void plat_qol_frame(void);
 static void plat_qol_shutdown(void);
@@ -2926,9 +2927,12 @@ int plat_poll(void) {
     if (!replaying) {
         if (!title_ui && (paused || g_ss_front || g_menu_open)) context = MENU_BLOCKED;
         g_menu_overlay = albw_menu_input(&in, context);
+        plat_qol_rec_menu(g_menu_overlay || albw_strip_active());   /* ALBW_RECORD: not in the recording */
     }
     /* ALBW_RECORD snapshots the finalized game input (including mouse Skip & single-screen taps),
-     * and ALBW_REPLAY injects recorded game input at the same boundary (once per game frame). */
+     * and ALBW_REPLAY injects recorded game input at the same boundary (once per game frame). The item
+     * strip / bottom menu handler above acts on the game directly and is skipped in a replay, so their
+     * actions are not recorded (plat_qol_rec_menu warns; qol.h QOL_REC_MENU_START). */
     plat_qol_input(&in);
     in.down = in.held & ~prev;
     in.up = prev & ~in.held;

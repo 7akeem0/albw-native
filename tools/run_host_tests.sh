@@ -533,6 +533,16 @@ suite_platform_standalone() {
         echo "plat_poll: 'if (vpad_screen_tap()) in.screen = 1;' must come after input_update and before ss_screen_flips" >&2
         return 1
     }
+    # ALBW_RECORD's item strip / bottom menu warning (PR #133 A1, qol_test): checked right after their
+    # handler, before the recorder takes the input
+    local menu_ln warn_ln rec_ln
+    menu_ln=$(grep -n 'g_menu_overlay = albw_menu_input(' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    warn_ln=$(grep -n 'plat_qol_rec_menu(g_menu_overlay || albw_strip_active());' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    rec_ln=$(grep -n 'plat_qol_input(&in);' "$TMP/plat_poll.c" | head -1 | cut -d: -f1)
+    [[ -n $menu_ln && -n $warn_ln && -n $rec_ln && $warn_ln -eq $((menu_ln + 1)) && $warn_ln -lt $rec_ln ]] || {
+        echo "plat_poll: plat_qol_rec_menu() must follow albw_menu_input() and come before plat_qol_input()" >&2
+        return 1
+    }
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
     for m in "${ARCHES[@]}"; do
