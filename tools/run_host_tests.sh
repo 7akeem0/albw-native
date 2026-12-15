@@ -520,6 +520,13 @@ suite_render_standalone() {
             -lm -lpthread -o "$TMP/texpack_async_test$m" || return 1
         "$TMP/texpack_async_test$m" || return 1
         resolve_sdl_cflags "$m"
+        # GitHub #137: clang 20 enables -Wtentative-definition-incomplete-type by default; force it on here
+        # (newer clang has it off) for both the desktop and the Android / GLES flavour of render.c
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -Inative/include "${SDL_CFLAGS[@]}" native/render/render.c || return 1
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -DALBW_ANDROID -DALBW_GLES -Inative/include "${SDL_CFLAGS[@]}" \
+            native/render/render.c || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
             -Inative/include "${SDL_CFLAGS[@]}" \
             native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
@@ -550,6 +557,10 @@ suite_platform_standalone() {
     sed -n '/ALBW_RB_BLOCK_BEGIN/,/ALBW_RB_BLOCK_END/p' native/platform/platform.c > "$TMP/rb_block.inc" || return 1
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
+    # GitHub #102: a layout-editor drag bumps the render configuration generation on every move, not only at mouse-up
+    awk '/case SDL_EVENT_MOUSE_MOTION:/ { m = 1 } m && /layout_edit_update\(/ { u = 1 } m && u && /interp_note_cfg_event\(INTERP_CFG_RESIZE\)/ { ok = 1 }
+         m && /return 1;/ && u { exit } END { exit !ok }' native/platform/platform.c \
+        || { echo "platform.c: the layout drag (MOUSE_MOTION) must bump INTERP_CFG_RESIZE" >&2; return 1; }
     for m in "${ARCHES[@]}"; do
         # render-then-present wrapper of 0032259C (sdk/render_early.c; SPEC-frame-interpolation section 4)
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
@@ -760,6 +771,22 @@ suite_runtime_ss_compile() {
                   -msse2 -mfpmath=sse -ffp-contract=off -Inative/include)
         clang "${cf[@]}" -Werror -c native/runtime/ss_convert.c -o "$TMP/ss_convert_$m.o" || return 1
         clang "${cf[@]}" -c native/runtime/savestate.c -o "$TMP/savestate_$m.o" || return 1
+        # state byte streams: a huge section length cannot wrap the bounds checks (GitHub #119)
+        mkdir -p "$TMP/ssbuf" || return 1
+        sed -n '/ALBW_SSBUF_BLOCK_BEGIN/,/ALBW_SSBUF_BLOCK_END/p' native/runtime/pmem.c > "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        grep -q 'const void \*ss_get_section' "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_$m" || return 1
+        "$TMP/ssbuf_test_$m" || return 1
+        # the LSID section check (sdk/light.c), run before the game state is replaced (GitHub #119)
+        { echo '#include <stdlib.h>'
+          sed -n '/ALBW_LIGHT_SIDE_BEGIN/,/ALBW_LIGHT_SIDE_END/p' native/sdk/light.c
+          sed -n '/ALBW_LIGHT_SSCHECK_BEGIN/,/ALBW_LIGHT_SSCHECK_END/p' native/sdk/light.c; } > "$TMP/ssbuf/light_ss_block.inc" || return 1
+        grep -q 'int light_ss_check' "$TMP/ssbuf/light_ss_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/light_ss_check_test.c -o "$TMP/light_ss_check_test_$m" || return 1
+        "$TMP/light_ss_check_test_$m" || return 1
+        # savestate.c refuses a damaged renderer section before the write-back (GitHub #119)
+        awk '/render_pool_check\(pool, pn\)/ { c = NR } /2\. write back/ { w = NR } END { exit !(c && w && c < w) }' \
+            native/runtime/savestate.c || { echo "savestate.c: renderer section checks must run before the write-back" >&2; return 1; }
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a
