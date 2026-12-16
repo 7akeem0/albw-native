@@ -198,6 +198,40 @@ static inline int pace_vsync_lockable(int got, int want, float hz) {
     return got >= 1 && got == want && (hz <= 0 || pace_vsync_multiple(hz) == got);
 }
 
+/* vsync auto's swap interval (plat_apply_vsync): k refreshes per swap on a display at about k x 60 Hz, so
+ * the swap paces 60 Hz (pace_vsync_lockable), 0 on any other rate (the software pacer alone).
+ * one_refresh (the Windows build, PACE_VSYNC_AUTO_ONE_REFRESH): at most 1, so 120 / 180 / 240 Hz run one
+ * refresh per swap plus the 60 Hz software pacer, as VSync On does. Interval 2 there came back every
+ * 20.8 ms (Windows 11, NVIDIA, G-Sync: a 48 Hz VRR floor) and the lock, which drops only on swaps that are
+ * too fast, kept the game at 48 fps and about 80 % speed. Linux keeps k until there is data. */
+static inline int pace_vsync_auto(float hz, int one_refresh) {
+    int k = pace_vsync_multiple(hz);
+    return one_refresh && k > 1 ? 1 : k;
+}
+#ifdef ALBW_WINDOWS
+#define PACE_VSYNC_AUTO_ONE_REFRESH 1
+#else
+#define PACE_VSYNC_AUTO_ONE_REFRESH 0
+#endif
+
+/* VSync Auto (auto_mode) was capped to one refresh per swap: pace_vsync_auto asks for fewer refreshes than the
+ * display's 60 Hz multiple (Windows at 120 / 180 / 240 Hz) and the driver runs that interval (got, the |interval|
+ * it reports). 0 for VSync On / Off, 60 Hz, 144 / 165 Hz, an unknown rate, a refused interval (got 0: no vsync,
+ * the pacer alone, as VSync Off), and every rate on other builds (one_refresh 0). */
+static inline int pace_vsync_auto_capped(int auto_mode, float hz, int one_refresh, int got) {
+    int want = pace_vsync_auto(hz, one_refresh);
+    return auto_mode && got >= 1 && got == want && want < pace_vsync_multiple(hz);
+}
+
+/* whether the software pacer shows a LATE frame at once (pace_soft_late_now). flag: ALBW_PACE_LATE_NOW, or the
+ * platform's default when unset (on for Android); flag_set: the variable was given. Unset, capped Auto turns it on
+ * too: a driver whose interval-1 swap blocks until the next refresh returns a frame that missed its 60 Hz vblank
+ * past it, and waiting for the vblank after that holds a 10-16 ms frame for 4 refreshes (30 fps on a 120 Hz
+ * laptop panel). ALBW_PACE_LATE_NOW=0 keeps the wait. */
+static inline int pace_late_now_on(int flag, int flag_set, int auto_capped) {
+    return flag || (!flag_set && auto_capped);
+}
+
 /* one locked swap: k refreshes */
 static inline uint64_t pace_lock_period(int k, float hz) {
     return hz > 0 && k > 0 ? (uint64_t)(k * 1e9 / hz) : PACE_PERIOD_NS;
