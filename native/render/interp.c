@@ -98,10 +98,12 @@ int interp_parse_alpha(const char *s, float *out) {
     return 1;
 }
 
+static int g_sub_req;   /* interp_subframes_enable(1) came first: frame_rate 120 turns interpolation on */
 static void ip_cfg_load(void) {
     if (g_enabled >= 0) return;
     const char *e = getenv("ALBW_INTERP");
     g_enabled = e && *e && strcmp(e, "0") != 0;
+    int on = g_enabled || g_sub_req;   /* the debug switches below need interpolation on, either way */
     e = getenv("ALBW_INTERP_PERF");
     g_perf_on = e && *e && strcmp(e, "0") != 0;
     e = getenv("ALBW_INTERP_VERIFY");
@@ -110,11 +112,14 @@ static void ip_cfg_load(void) {
     g_hash_path = e && *e ? e : NULL;
     e = getenv("ALBW_INTERP_VERIFY_DUMP");
     g_verify_dump = e && *e ? e : NULL;
-    if (g_verify_on && !g_enabled) fprintf(stderr, "interp: ALBW_INTERP_VERIFY needs ALBW_INTERP=1 (ignored)\n");
+    if (g_verify_on && !on) {   /* ignored for good, as said (frame_rate 120 turning interpolation on later keeps it off) */
+        fprintf(stderr, "interp: ALBW_INTERP_VERIFY needs ALBW_INTERP=1 (ignored)\n");
+        g_verify_on = 0;
+    }
     e = getenv("ALBW_INTERP_ALPHA");
     if (e && *e) {
         float a = 0.0f;
-        if (!g_enabled) fprintf(stderr, "interp: ALBW_INTERP_ALPHA needs ALBW_INTERP=1 (ignored)\n");
+        if (!on) fprintf(stderr, "interp: ALBW_INTERP_ALPHA needs ALBW_INTERP=1 (ignored)\n");
         else if (!interp_parse_alpha(e, &a)) fprintf(stderr, "interp: ALBW_INTERP_ALPHA=%s is not a number in (0, 1] (ignored)\n", e);
 #ifdef ALBW_ANDROID   /* the second display's size can change under a present (PR #104 F3): no debug present there */
         else fprintf(stderr, "interp: ALBW_INTERP_ALPHA: the debug present is off on Android (ignored)\n");
@@ -125,7 +130,7 @@ static void ip_cfg_load(void) {
     e = getenv("ALBW_INTERP_PERF_ALPHA");
     if (e && *e) {
         float a = 0.0f;
-        if (!g_enabled) fprintf(stderr, "interp: ALBW_INTERP_PERF_ALPHA needs ALBW_INTERP=1 (ignored)\n");
+        if (!on) fprintf(stderr, "interp: ALBW_INTERP_PERF_ALPHA needs ALBW_INTERP=1 (ignored)\n");
         else if (!interp_parse_alpha(e, &a)) fprintf(stderr, "interp: ALBW_INTERP_PERF_ALPHA=%s is not a number in (0, 1] (ignored)\n", e);
         else g_perf_alpha = a;
 #ifndef ALBW_ANDROID
@@ -2545,16 +2550,53 @@ InterpProdAction interp_producer_classify(uint32_t id, int top_fresh, uintptr_t 
 }
 
 static int ip_verify(void) { return g_force_verify >= 0 ? g_force_verify : g_verify_on; }
+/* frame_rate 120 (interp_subframes_enable): the schedule owns the present's replay */
+static int g_sub_on;           /* in-between pictures handed to plat_end_frame's schedule */
+static int g_sub_enabled_here; /* ... and interp_subframes_enable turned frame interpolation on (ALBW_INTERP had not) */
+static float g_sub_alpha;      /* the schedule's alpha for the next sealed frame (0: no replay for presentation) */
 static float ip_present_alpha(void) {
 #ifdef ALBW_ANDROID
     (void)g_force_alpha;   /* set by interp_debug_set_present_alpha, never used here */
+    (void)g_sub_alpha;
     return 0.0f;   /* no debug present on Android (PR #104 F3) */
 #else
+    if (g_sub_on) return g_sub_alpha;
     return g_force_alpha >= 0.0f ? g_force_alpha : g_present_alpha;
 #endif
 }
+int interp_subframes_enable(int on) {
+#ifdef ALBW_ANDROID
+    (void)on;
+    (void)g_sub_on;
+    (void)g_sub_enabled_here;
+    return 0;
+#else
+    if (on) g_sub_req = 1;   /* (ip_cfg_load's first run: the debug switches are not "ignored") */
+    ip_cfg_load();
+    if (on && !g_sub_on) {
+        g_sub_on = 1;
+        g_sub_alpha = 0.0f;
+        if (g_enabled <= 0) {
+            g_sub_enabled_here = 1;
+            interp_set_enabled(1);
+        }
+    } else if (!on && g_sub_on) {
+        g_sub_on = 0;
+        g_sub_alpha = 0.0f;
+        g_present_tex = 0;
+        if (g_sub_enabled_here) {
+            g_sub_enabled_here = 0;
+            interp_set_enabled(0);
+            interp_reset();   /* the retained frames and their GL objects go (retirement queue) */
+        }
+    }
+    return 1;
+#endif
+}
+void interp_subframe_alpha(float a) { g_sub_alpha = a > 0.0f && a < 1.0f ? a : 0.0f; }
 static float g_force_perf_alpha = -1.0f;   /* interp_debug_set_perf_alpha (< 0: ALBW_INTERP_PERF_ALPHA's) */
-static float ip_perf_alpha(void) { return g_force_perf_alpha >= 0.0f ? g_force_perf_alpha : g_perf_alpha; }
+/* (not with frame_rate 120's schedule: it owns the present's replay) */
+static float ip_perf_alpha(void) { return g_sub_on ? 0.0f : g_force_perf_alpha >= 0.0f ? g_force_perf_alpha : g_perf_alpha; }
 static int ip_probe(void) {
     return ip_verify() || ip_present_alpha() > 0.0f || ip_perf_alpha() > 0.0f ||
            (g_force_probe >= 0 ? g_force_probe : g_perf_on > 0);
@@ -2773,6 +2815,13 @@ static __attribute__((noinline)) void ip_present_replay(float alpha, int counted
         return;
     }
     InterpAdmit ad = interp_last_admit();
+    if (g_sub_on && ad != INTERP_ADMIT_PAIRED) {   /* frame_rate 120: a snapped replay is the canonical picture itself */
+        g_prod.present_snap_held++;
+        if (ip_log_due(g_prod.present_snap_held))
+            fprintf(stderr, "interp-present: submission %u: snapped at alpha %.3f (%s): the canonical picture alone\n",
+                    (unsigned)id, (double)alpha, interp_admit_name(ad));
+        return;
+    }
     g_prod.present_admit[ad]++;
     g_prod.presented++;
     if (ad >= INTERP_ADMIT_SNAP_NO_PREV && ip_log_due(g_prod.present_admit[ad]))
@@ -2973,10 +3022,12 @@ void interp_producer_report(FILE *fp) {
     for (int i = 1; i < INTERP_FB_COUNT; i++)
         if (s.fallback[i]) fprintf(fp, " %s %llu", FB_NAME[i], (unsigned long long)s.fallback[i]);
     if (s.present_replays) {
-        fprintf(fp, " | debug present: replays %llu published %llu fallbacks %llu other-top %llu |", (unsigned long long)s.present_replays,
-                (unsigned long long)s.presented, (unsigned long long)s.present_fallbacks, (unsigned long long)s.present_other_top);
+        fprintf(fp, " | %s: replays %llu published %llu fallbacks %llu other-top %llu |", g_sub_on ? "120 Hz present" : "debug present",
+                (unsigned long long)s.present_replays, (unsigned long long)s.presented, (unsigned long long)s.present_fallbacks,
+                (unsigned long long)s.present_other_top);
         for (int i = 0; i < INTERP_ADMIT_COUNT; i++)
             if (s.present_admit[i]) fprintf(fp, " %s %llu", ADMIT_NAME[i], (unsigned long long)s.present_admit[i]);
+        if (s.present_snap_held) fprintf(fp, " snapped-held %llu", (unsigned long long)s.present_snap_held);
     }
     if (s.perf_replays) {
         fprintf(fp, " | perf-alpha probe: replays %llu replayed %llu |", (unsigned long long)s.perf_replays,
