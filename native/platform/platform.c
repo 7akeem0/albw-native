@@ -34,6 +34,7 @@ __attribute__((weak)) void prof_frame(void) {}
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <signal.h>
 #ifndef ALBW_WINDOWS
 #include "video_driver.h"   /* plat_init's second SDL_Init: SDL's own environment copy (GitHub #81) */
@@ -2270,17 +2271,63 @@ static void plat_layout_cursor(int which) {
     if (g_layout_cursor[which]) SDL_SetCursor(g_layout_cursor[which]);
 }
 
+/* ALBW_MKDIRS_BLOCK_BEGIN: plat_mkdirs up to ALBW_MKDIRS_BLOCK_END builds on its own (mkdirs_test.c) */
+/* mkdir -p without a shell: every level of dir, then a check that it is a folder. Each mkdir's error is
+ * ignored ("exists" reads differently through the Windows loader); stat decides. Not system("mkdir -p"):
+ * a quote in the path broke it, and the Windows loader had to parse that exact command. 0 = ok.
+ * '\\' separates and a bare drive ("C:") is skipped only in the Windows build: on POSIX both ':' and '\\'
+ * are ordinary name bytes. Mode 0777: the umask decides, as it did for mkdir -p. */
+#ifdef ALBW_WINDOWS
+#define PLAT_DIRSEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define PLAT_DIRSEP(c) ((c) == '/')
+#endif
+static int plat_mkdirs(const char *dir) {
+    char d[600];
+    if (snprintf(d, sizeof d, "%s", dir) >= (int)sizeof d || !d[0]) return -1;
+    /* no trailing separator: MSVCRT's stat (the Windows loader's) answers ENOENT for "C:/dir/". The root
+       ("/") and a drive root ("C:/", not "C:": that is the drive's current folder) keep theirs */
+    size_t n = strlen(d);
+    while (n > 1 && PLAT_DIRSEP(d[n - 1])
+#ifdef ALBW_WINDOWS
+           && !(n == 3 && d[1] == ':')
+#endif
+          )
+        d[--n] = 0;
+    for (char *p = d + 1; *p; p++)
+        if (PLAT_DIRSEP(*p)) {
+            char c = *p;
+            *p = 0;
+#ifdef ALBW_WINDOWS
+            if (!(p == d + 2 && d[1] == ':'))   /* not a bare drive ("C:") */
+#endif
+                (void)mkdir(d, 0777);
+            *p = c;
+        }
+    (void)mkdir(d, 0777);
+    struct stat st;
+    /* EOVERFLOW: it is there, but the 32-bit build's stat cannot report a 64-bit inode number (XFS inode64);
+       opening the screenshot file decides */
+    if (stat(d, &st) != 0) return errno == EOVERFLOW ? 0 : -1;
+    return S_ISDIR(st.st_mode) ? 0 : -1;
+}
+
+/* the screenshot folder: $XDG_DATA_HOME/albw-port/screenshots, else ~/.local/share/albw-port/screenshots.
+   0 = ok, -1 = it does not fit in n (an error, not a cut-off folder) */
+static int plat_shot_dir(char *dir, size_t n, const char *xdg, const char *home) {
+    int len = xdg && *xdg ? snprintf(dir, n, "%s/albw-port/screenshots", xdg)
+                          : snprintf(dir, n, "%s/.local/share/albw-port/screenshots", home ? home : ".");
+    return len < 0 || (size_t)len >= n ? -1 : 0;
+}
+/* ALBW_MKDIRS_BLOCK_END */
+
 /* F12: save both screens (the last finished frame) to ~/.local/share/albw-port/screenshots/
  * shot_<time>_top.ppm / _bottom.ppm. Kept out of plat_end_frame (save states record its code).
  * Returns bitmask of saved screens: bit 0 = top, bit 1 = bottom. */
 static int __attribute__((noinline)) plat_screenshot_now(void) {
     const char *home = getenv("HOME"), *xdg = getenv("XDG_DATA_HOME");
     char dir[600];
-    if (xdg && *xdg) snprintf(dir, sizeof dir, "%s/albw-port/screenshots", xdg);
-    else snprintf(dir, sizeof dir, "%s/.local/share/albw-port/screenshots", home ? home : ".");
-    char cmd[700];
-    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir);
-    if (system(cmd) != 0) return 0;
+    if (plat_shot_dir(dir, sizeof dir, xdg, home) || plat_mkdirs(dir)) return 0;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
