@@ -312,6 +312,8 @@ in the menu. Both work with the European and the American ROM.
 
 Without the files the game starts in English and the log says why. While one of these is on, the `romfs`
 override folder is not used, and save states made with it need the same language to load.
+Replacing these files while the game is running isn't supported: quit first. Save states made after a replacement in
+the same session may be refused or not match.
 
 Set `ALBW_ARABIC_TRACE=1` to log archive sizes, pane dimensions, wrap decisions and line widths.
 
