@@ -27,6 +27,8 @@ __attribute__((weak)) int render_get_scale(void) { return 1; }
 __attribute__((weak)) void render_set_scale(int scale) { (void)scale; }
 __attribute__((weak)) void render_set_widescreen(int rows) { (void)rows; }
 __attribute__((weak)) void prof_frame(void) {}
+/* sdk/fs.c: 1 = the American ROM (menu.c's language choice); no game, the European one */
+__attribute__((weak)) int albw_rom_usa(void) { return 0; }
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <time.h>

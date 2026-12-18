@@ -232,6 +232,24 @@ static void test_old_file(const char *dir) {
     CHECK(layout_window_geom_tracked(&c, 0, LAYOUT_SCREEN_TOP));
 }
 
+/* the Esc menu's language choice (menu.c MI_LANG): the American ROM has no German, Italian or Arabic text, so the
+ * cycle skips them there; a choice already in layout.cfg (German from the European ROM) still steps on */
+static void test_language_cycle(void) {
+    for (int l = 0; l < 7; l++) CHECK(layout_language_available(l, 0));
+    for (int l = 0; l < 7; l++) CHECK(layout_language_available(l, 1) == (l != 3 && l != 4 && l != 6));
+    CHECK(!layout_language_available(7, 0) && !layout_language_available(-1, 1));
+    CHECK(layout_language_next(2, 1, 0) == 3);    /* European ROM: French -> German, as before */
+    CHECK(layout_language_next(6, 1, 0) == 0);    /* Arabic -> System */
+    CHECK(layout_language_next(0, -1, 0) == 6);
+    CHECK(layout_language_next(2, 1, 1) == 5);    /* American ROM: French -> Spanish */
+    CHECK(layout_language_next(5, 1, 1) == 0);    /* Spanish -> System (no Arabic) */
+    CHECK(layout_language_next(0, -1, 1) == 5);
+    CHECK(layout_language_next(5, -1, 1) == 2);
+    CHECK(layout_language_next(3, 1, 1) == 5);    /* German in layout.cfg: on to Spanish / back to French */
+    CHECK(layout_language_next(3, -1, 1) == 2);
+    CHECK(layout_language_next(6, 1, 1) == 0);
+}
+
 int main(void) {
     char dir[] = "/tmp/albw_layout_test.XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
@@ -240,6 +258,7 @@ int main(void) {
     test_old_file(dir);
     test_qol_keys(dir);
     test_frame_rate(dir);
+    test_language_cycle();
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);
