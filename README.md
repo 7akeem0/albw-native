@@ -254,21 +254,25 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
   this mode.
 - Use the **D-pad** or **left stick** to move and **A** to confirm. Hold **A** on the
   world switch once unlocked. Use **A** on a floor or scroll arrow in a dungeon.
-  In Items, **A** assigns to **Y**. **X** and **Y**
-  still assign directly. In Gear, **A** shows the selected equipment description again.
+  In Items, **A** assigns to **Y**. **X**
+  still assigns directly, and so does **Y** outside single-screen mode. In Gear, **A** shows the selected equipment description again.
 - During a tutorial or event, use the same **right stick** click or **Tab** to see
   a requested touch button. The event keeps running. Press **A** on the button
   and release it. Close the overlay to resume normal dialogue controls.
 - **Start** opens the Items menu and pauses the game; **Start** or **B** closes it. **Select** opens the
   game's own pause menu. To have Start open the pause menu instead, set
   `Esc > Screens > Open Items with` to `Tab / right stick`.
+- In Items, **A** sets the selected item to Y (and **X** to X, once you have the pouch). **Y** shows the item's
+  description; **Y** or **B** puts it away. In Gear, **A** or **Y** shows it. The buttons are listed below the menu.
+- While Items, the Map or Gear is open, **L** and **R** turn to the next page: Items, Map, Gear. The game is
+  paused on each page and runs for a moment in between.
 - In cutscenes **Start** goes to the game. In the opening, press
   **Start** to reveal Skip, then **Tab** or the **right stick** and **A** to tap it.
   Some demos have just the Skip button and no separate cursor.
 - At the file select the save list (bottom screen) is shown by itself; the game switches back to
   the top screen when you start playing.
-- Your equipped items (X, Y and B) are shown as small round icons in the bottom-right corner of
-  the top screen, next to the A-button prompt. Turn this off with
+- During play, your equipped items (X, Y and B) are shown as small round icons in the bottom-right
+  corner of the top screen, next to the A-button prompt. They are hidden in cutscenes and dialogue. Turn this off with
   `Esc > Screens > Corner X/Y/B HUD items`.
 
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
