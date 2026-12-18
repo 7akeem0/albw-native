@@ -288,7 +288,7 @@ one has English, French and Spanish; German, Italian and Arabic fall back to Eng
 the game follows your computer's language (English for any other). To choose: `Esc > File >
 Game language`, use left/right, then choose Restart (Enter or A). Unsaved progress will be lost.
 Esc or B cancels. The same setting is the `language`
-line in `layout.cfg` (`system`, `en`, `fr`, `de`, `it`, `es`, `ar`). The environment variable
+line in `layout.cfg` (`system`, `en`, `fr`, `de`, `it`, `es`, `ar`, `pt`, `zh`). The environment variable
 `ALBW_LANGUAGE` overrides it with a language code such as `ar` or a numeric 3DS code from 0 to 11.
 
 Choose **Arabic** explicitly. At startup the port combines the translation,
@@ -296,6 +296,19 @@ font and title artwork with the European ROM in memory. No separate mod or insta
 The 29 translated archives take precedence over loose files at those paths while Arabic is active.
 If the ROM does not match the supported archives, the port logs a warning and falls back to English.
 Use the same Arabic setting when loading a save state. Regular game saves can change languages.
+
+**Portuguese (Brazil)** and **Simplified Chinese** use fan translations that are not included: they are
+their makers' work, so you add the files yourself. Put them in the folder below, then choose the language
+in the menu. Both work with the European and the American ROM.
+
+| Language | Translation | Folder in `~/.local/share/albw-port/` | What to put there |
+|---|---|---|---|
+| Portuguese | [JumpManClub Brasil](https://www.jumpmanclubbrasil.com.br/) and Ryuzaki_MrL, v1.0 | `portuguese` | the `luma` folder from the download |
+| Chinese | 3DS汉化吧 & ACG汉化组 ([#165](https://github.com/spacestate1/albw-native/issues/165)) | `chinese` | the `romfs` folder from the zip |
+
+Without the files the game starts in English and the log says why. While one of these is on, the `romfs`
+override folder is not used, and save states made with it need the same language to load.
+
 Set `ALBW_ARABIC_TRACE=1` to log archive sizes, pane dimensions, wrap decisions and line widths.
 
 **Portable mode:** create a folder named `albw-data` next to the AppImage (or `ALBW.exe`) and
