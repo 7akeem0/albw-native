@@ -1,12 +1,13 @@
 # Where the port stands
 
-Last updated 2026-12-15 (release **v0.6.2**). Details of every fix:
+Last updated 2026-12-18 (release **v0.7.0**). Details of every fix:
 [native/BOOT_LOG.md](native/BOOT_LOG.md).
 
 ## Releases
 
 | Version | Date | Downloads | Notes |
 |---|---|---|---|
+| [v0.7.0](https://github.com/spacestate1/albw-native/releases/tag/v0.7.0) | 2026-12-18 | Linux AppImage, Windows zip, Android APK (32-bit) | **Save states from v0.6.2 may not load** (PRs #155, #157, #164); a state needs the ROM and language it was made with; **American (USA) ROM** plays (PR #168); **Brazilian Portuguese and Simplified Chinese** with the player's own fan-translation files (PRs #169, #176); **120 fps** on ~120 Hz displays, `Esc > Display > Frame rate`, off by default: camera, models, skinned characters and projection interpolated (PRs #157, #164, #166, #172); single-screen: L / R turn pages, item description popup, button help, Y no longer assigns (PRs #173, #177); Windows VSync Auto no longer runs at 48 fps on 120-240 Hz displays (PR #159); F12 screenshots without a shell, wrong-size VRAM states refused (PR #146); 55 matched decomp sources (PR #155), incremental build caches (PR #156), UI baseline tests (PR #145) (234) |
 | [v0.6.2](https://github.com/spacestate1/albw-native/releases/tag/v0.6.2) | 2026-12-15 | Linux AppImage, Windows zip, Android APK (32-bit) | **Save states from v0.6.1 may not load.** **Saves are protected** (issue #139, PR #160): automatic backups in `save/backup/`, and one damaged file no longer resets all saves; **Arabic** as a game language, **controller menus with the game's own cursor** and the **quick item strip** on ZL / ZR (PR #133, follow-ups PR #144); single-screen: **Start opens Items**, Select the Pause menu, `Esc > Screens > Open Items with` (PR #160); a save state with a different stack frame is refused instead of crashing (PR #160); renderer and save-state bounds fixes (PR #140); decomp return-value fixes (PR #149); frame interpolation groundwork, off by default (PRs #103, #104, #136, #147, #148, #153, #154); license GPL-2.0-or-later (PR #143), license texts in every package (233) |
 | [v0.6.1](https://github.com/spacestate1/albw-native/releases/tag/v0.6.1) | 2026-12-12 | Linux AppImage, Windows zip (experimental), Android APK (experimental, 32-bit) | **Friendlier update flow**: a dismissible 12 s notice, Remind me later / Skip this version, a background check on every launch, and one-click updates on Windows and the Linux AppImage (PR #115); **Android speed-up**: busy scenes hold 59–60 fps on a Pixel 6 instead of 30–48 (persistent-mapped vertex streaming, late frames shown at once; PR #126, with its review fixes in PR #130); **Yuga Ganon visible as a wall painting** in the final battle (PR #116); **banding on rupees, weather vanes and water fixed** (fragment-lighting LUT sign, PR #112); single-screen controller: dungeon map floor arrows (issue #67), Hyrule/Lorule map switch (issue #72) and two-floor dungeon maps (issue #92) (PR #127); texture-pack start-up log (issue #121); `perf:` frame-time summary in albw.log (PR #114); pinned LLVM 23 and release tooling (PRs #109, #111, #128) (232) |
 | [v0.5.0](https://github.com/spacestate1/albw-native/releases/tag/v0.5.0) | 2026-12-11 | Linux AppImage, Windows zip (experimental) | **Breaks save-state compatibility with v0.4.x** (refreshed decomp snapshot & render-then-present; cross-build save states now best-effort, PR #96); **final post-boss cutscene crash fixed** (issue #69, PR #89); **room-transition crackle fixed** (NaN voice volume, PR #107); **Mother Maiamai stays visible during upgrades** & 51 NPC walk-enter handlers (PR #94); **cursor auto-hide on controller input** (issue #84) & **L3 opens/closes the pause menu** (PR #86); render-then-present at 60 Hz (`ALBW_RENDER_EARLY`, PR #96) and frame interpolation Phase 0 groundwork (PRs #95, #97); decomp refresh to albw-decomp-ai 10a229df with dungeon crash & Ice Hinox freeze fixes (PRs #90, #93, #105); save-state alias sizing (issue #79, PR #88) and `003AB344` fix (PR #87) (229) |
@@ -89,7 +90,7 @@ release (`CTR-P-BZLE`) also works to play: its assets match, so the EU-built gam
   deuteranopia / tritanopia), input record/replay (`ALBW_RECORD` / `ALBW_REPLAY`), and local
   redacted bug-report bundles (`Esc > Support > Create bug report`).
 - **Graphics & pacing:** Specialized fragment programs + binary program cache + startup prewarm,
-  single-clock 60 Hz frame pacing with high-refresh/VRR support, widescreen 16:9 (`F10`), zoom-out
+  single-clock 60 Hz frame pacing with high-refresh/VRR support, optional 120 fps frame interpolation (`Esc > Display > Frame rate`, since v0.7.0), widescreen 16:9 (`F10`), zoom-out
   (100–200 %) with neighbouring overworld terrain ([native/NEIGHBOUR_TERRAIN.md](native/NEIGHBOUR_TERRAIN.md)),
   Brightness & Contrast sliders, per-element PICA fog (Swamp Palace, Lorule caves, Lorule Castle 5F),
   and RomFS loose-file overrides.
@@ -99,7 +100,8 @@ release (`CTR-P-BZLE`) also works to play: its assets match, so the EU-built gam
   (`Esc > Screens > Open Items with`) and Select the Pause menu.
 - **Saves:** automatic backups in `save/backup/` and repair of a damaged file (since v0.6.2).
 - **Language:** `Esc > File > Game language` (or `language` in `layout.cfg`, or `ALBW_LANGUAGE`),
-  defaulting to the system locale (EN / FR / DE / IT / ES), plus Arabic.
+  defaulting to the system locale (EN / FR / DE / IT / ES), plus Arabic, and Brazilian Portuguese /
+  Simplified Chinese from fan-translation files the player adds (since v0.7.0).
 
 ## Windows loader notes
 
@@ -136,7 +138,7 @@ memory budget for the full 4K pack.
 
 ## Open issues
 
-See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Active bugs as of v0.6.2:
+See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Active bugs as of v0.7.0:
 
 | Ref | Issue | Notes |
 |---|---|---|
@@ -149,7 +151,7 @@ See [ISSUES_TRIAGE.md](ISSUES_TRIAGE.md) for the full GitHub issue table. Active
 | – | Fire Rod ball still dark olive instead of orange (Tornado Rod fixed in v0.2.24, BOOT_LOG 202) | Needs a Fire Rod save state |
 | – | Misc older visual/scene items | Dust effect leaving Link's house, graveyard gravestone occlusion, rods on bushes, sage pink aura, slot 4 close-up, dream nebula / stripe PTCL programs (see [MISSING.md](MISSING.md)) |
 
-Open feature requests: stereoscopic 3D (#1), ARM64 Linux / iOS (#2, #64), 120+ FPS (#3), launcher
+Open feature requests: stereoscopic 3D (#1), ARM64 Linux / iOS (#2, #64), 120+ FPS beyond ~120 Hz displays (#3; 120 on 120 Hz shipped in v0.7.0), launcher
 window (#6), ultrawide 21:9 / 32:9 (#22), cheats (#28), compressed ROMs (#32), saturation slider
 (#40), hide HUD hearts/energy for OLED (#65).
 
@@ -203,4 +205,4 @@ an in-game save fixes it.
 3. Resume the paused Tower of Hera floating-block merge camera and remaining lost-stack-store /
    visual polish items.
 4. Evaluate top open feature requests (#65 HUD hide, #40 saturation,
-   #22 ultrawide, #3 120+ FPS, #2 / #64 ARM64).
+   #22 ultrawide, #3 120 on 144 Hz+ VRR (plan in SPEC, PR #171), #2 / #64 ARM64).
