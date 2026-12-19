@@ -30,6 +30,8 @@ The game's log is albw.log, next to ALBW.exe - attach it when reporting a proble
 
 Controls: keyboard or any controller (Xbox, PlayStation, Switch Pro ...).
 Esc opens the menu (controls, screen layout, save states, reset).
+Save states: F6 saves, F7 loads, F8 picks the slot (10 slots; after slot 10 it goes back to 1).
+F6 replaces the state in the selected slot.
 
 Updates: each start, ALBW.exe asks GitHub in the background whether a newer version is out. If so,
 the title screen says so for a few seconds; press Esc while it shows. Esc > Support then has

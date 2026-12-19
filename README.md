@@ -169,7 +169,7 @@ the row's quick reset.
 | F2 / F3 | cycle screen layout preset / open interactive layout editor (joined window) |
 | F4 | swap top and bottom screens (joined window) |
 | F5 | one window or two windows |
-| F6 / F7 / F8 (`Shift+F8`) | save state / load state / next (previous) slot (10 slots, with dual-screen previews in `Esc > File`) |
+| F6 / F7 / F8 (`Shift+F8`) | save state / load state / next (previous) slot (10 slots, with dual-screen previews in `Esc > File`). F6 replaces the state in the selected slot; F8 wraps from slot 10 to slot 1 |
 | F9 | single-screen mode on / off |
 | F10 | widescreen top screen (16:9 wider view, not stretched) |
 | F11 / Alt+Enter | toggle fullscreen |
