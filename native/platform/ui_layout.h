@@ -163,14 +163,18 @@ typedef struct {
     UiRect title;
     UiRect field;
     UiRect keys[68];
-    char   key_ch[68];
+    uint16_t key_cp[68];   /* the letter each key types (UTF-16 code unit) */
     int    nkeys;
     UiRect space_btn;
     UiRect del_btn;
     UiRect cancel_btn;
     UiRect ok_btn;
+    UiRect lang_btn;       /* switches Latin / Arabic letters; zero size on UI_NE_LATIN */
     UiRect hint;
 } UiNeLayout;
+
+/* Name Entry keypads: Latin only (no switch key), Latin or Arabic letters with the switch key */
+enum { UI_NE_LATIN, UI_NE_LATIN_SWITCH, UI_NE_ARABIC };
 
 /* Font atlas decompression & UTF-8 text measurement */
 int ui_lz4_decode_block(const uint8_t *src, int slen, uint8_t *dst, int dst_len);
@@ -179,6 +183,10 @@ uint32_t ui_utf8_next_n(const char **p, const char *end);
 uint32_t ui_utf8_next(const char **p);
 const UiGlyph *ui_font_glyph(uint32_t cp);
 float ui_font_kern(uint32_t prev_cp, uint32_t cp);
+/* Name Entry's Arabic atlas (menu_font_ar.h): the glyph of an Arabic presentation form, else NULL; the atlas
+ * as RGBA8 (MENU_FONT_AR_ATLAS_W x _H) */
+const UiGlyph *ui_font_ar_glyph(uint32_t cp);
+int ui_font_ar_decompress_rgba(uint8_t *dst_rgba, int dst_bytes);
 float ui_font_cap_height_em(void);
 float ui_font_line_height_em(void);
 float ui_font_tab_adv_em(void);
@@ -199,7 +207,8 @@ void ui_workspace_compute(UiWorkspaceLayout *wl, const UiMetrics *m,
                           const UiRowSpec *specs, int row_count,
                           float scroll_y, int preview_mask);
 
-void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);
+void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);   /* UI_NE_LATIN */
+void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page);
 
 UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my);
 

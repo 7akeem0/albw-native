@@ -1,6 +1,7 @@
 /* Pure-C implementation of adaptive UI layout, MTSDF atlas unpacking, and hit-testing. */
 #include "ui_layout.h"
 #include "menu_font.h"
+#include "menu_font_ar.h"   /* Name Entry's Arabic letters */
 
 #include <stdlib.h>
 #include <string.h>
@@ -182,6 +183,36 @@ float ui_font_kern(uint32_t prev_cp, uint32_t cp) {
 float ui_font_cap_height_em(void)  { return MENU_FONT_CAP_HEIGHT; }
 float ui_font_line_height_em(void) { return MENU_FONT_LINE_HEIGHT; }
 float ui_font_tab_adv_em(void)     { return MENU_FONT_TAB_ADV; }
+
+const UiGlyph *ui_font_ar_glyph(uint32_t cp) {
+    int lo = 0;
+    int hi = MENU_FONT_AR_GLYPH_COUNT - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        uint32_t mcp = ui_font_ar_glyphs[mid].cp;
+        if (mcp == cp) return &ui_font_ar_glyphs[mid];
+        if (mcp < cp) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return NULL;
+}
+
+UI_NOINLINE int ui_font_ar_decompress_rgba(uint8_t *dst_rgba, int dst_bytes) {
+    const int npx = MENU_FONT_AR_ATLAS_W * MENU_FONT_AR_ATLAS_H;
+    if (!dst_rgba || dst_bytes < npx * 4 || npx != MENU_FONT_AR_PLANE_BYTES) return 0;
+    /* the plane goes in the last quarter, then spreads forward: pixel i reads plane byte i at 3 * npx + i,
+     * which the writes of pixels 0 .. i - 1 (bytes 0 .. 4 * i - 1) have not reached */
+    uint8_t *plane = dst_rgba + (size_t)npx * 3;
+    if (!ui_lz4_decode_block(ui_font_ar_atlas_lz4, MENU_FONT_AR_LZ4_BYTES, plane, npx)) return 0;
+    for (int i = 0; i < npx; i++) {
+        uint8_t v = plane[i];
+        dst_rgba[i * 4 + 0] = v;
+        dst_rgba[i * 4 + 1] = v;
+        dst_rgba[i * 4 + 2] = v;
+        dst_rgba[i * 4 + 3] = v;
+    }
+    return 1;
+}
 
 float ui_text_width_n(const char *s, int max_bytes, float px) {
     if (!s || max_bytes == 0 || px <= 0.0f) return 0.0f;
@@ -793,13 +824,28 @@ UI_NOINLINE float ui_workspace_ensure_visible(const UiWorkspaceLayout *wl, int r
 }
 
 UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
-    static const char *const NE_ROWS[5] = {
-        "ABCDEFGHIJKLM",
-        "NOPQRSTUVWXYZ",
-        "abcdefghijklm",
-        "nopqrstuvwxyz",
-        "0123456789.-'!?"
+    ui_ne_layout_compute_page(out, m, UI_NE_LATIN);
+}
+
+UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page) {
+    static const uint16_t NE_ROWS[2][5][16] = {
+        {
+            u"ABCDEFGHIJKLM",
+            u"NOPQRSTUVWXYZ",
+            u"abcdefghijklm",
+            u"nopqrstuvwxyz",
+            u"0123456789.-'!?"
+        },
+        {   /* in alphabetical order, laid out from the right */
+            { 0x0627, 0x0628, 0x062A, 0x062B, 0x062C, 0x062D, 0x062E, 0x062F, 0x0630, 0x0631, 0x0632 },
+            { 0x0633, 0x0634, 0x0635, 0x0636, 0x0637, 0x0638, 0x0639, 0x063A, 0x0641, 0x0642, 0x0643 },
+            { 0x0644, 0x0645, 0x0646, 0x0647, 0x0648, 0x064A, 0x0629, 0x0649, 0x0621 },
+            { 0x0623, 0x0625, 0x0622, 0x0624, 0x0626 },
+            u"0123456789.-'!?"
+        },
     };
+    int arabic = page == UI_NE_ARABIC;
+    int has_switch = page != UI_NE_LATIN;
     memset(out, 0, sizeof(*out));
     out->fb_w = m->fb_w;
     out->fb_h = m->fb_h;
@@ -848,8 +894,10 @@ UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
     float ky = out->field.y + field_h + gap2;
     float inner_w = ui_maxf(pw - pad * 2.0f, 20.0f);
     for (int row = 0; row < 5; row++) {
-        const char *rs = NE_ROWS[row];
-        int len = (int)strlen(rs);
+        const uint16_t *rs = NE_ROWS[arabic][row];
+        int len = 0;
+        while (len < 16 && rs[len]) len++;
+        int rtl = arabic && row < 4;   /* the Arabic letters start at the right; digits keep their order */
         float max_kw = (inner_w - (float)(len - 1) * kgap) / (float)len;
         if (max_kw < 2.0f) max_kw = inner_w / (float)len;
         float kw = ui_minf(kh, max_kw);
@@ -857,18 +905,26 @@ UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
         float kx = px + (pw - rw_tot) * 0.5f;
         for (int col = 0; col < len && out->nkeys < 68; col++) {
             int idx = out->nkeys++;
-            out->keys[idx] = (UiRect){ kx + (float)col * (kw + kgap), ky, kw, kh };
-            out->key_ch[idx] = rs[col];
+            int slot = rtl ? len - 1 - col : col;
+            out->keys[idx] = (UiRect){ kx + (float)slot * (kw + kgap), ky, kw, kh };
+            out->key_cp[idx] = rs[col];
         }
         ky += kh + (row < 4 ? kgap : act_gap);
     }
 
+    /* Space, Delete, Cancel, OK; with the letter switch in front of them */
     float bgap = (pw < 340.0f * dp) ? 4.0f * dp : 8.0f * dp;
-    float bw = (inner_w - 3.0f * bgap) / 4.0f;
-    out->space_btn  = (UiRect){ px + pad, ky, bw, kh };
-    out->del_btn    = (UiRect){ px + pad + (bw + bgap), ky, bw, kh };
-    out->cancel_btn = (UiRect){ px + pad + 2.0f * (bw + bgap), ky, bw, kh };
-    out->ok_btn     = (UiRect){ px + pad + 3.0f * (bw + bgap), ky, bw, kh };
+    int nb = has_switch ? 5 : 4;
+    float bw = (inner_w - (float)(nb - 1) * bgap) / (float)nb;
+    float bx = px + pad;
+    if (has_switch) {
+        out->lang_btn = (UiRect){ bx, ky, bw, kh };
+        bx += bw + bgap;
+    }
+    out->space_btn  = (UiRect){ bx, ky, bw, kh };
+    out->del_btn    = (UiRect){ bx + (bw + bgap), ky, bw, kh };
+    out->cancel_btn = (UiRect){ bx + 2.0f * (bw + bgap), ky, bw, kh };
+    out->ok_btn     = (UiRect){ bx + 3.0f * (bw + bgap), ky, bw, kh };
 
     if (show_hint)
         out->hint = (UiRect){ px + pad, ky + kh + hint_gap, inner_w, hint_h };

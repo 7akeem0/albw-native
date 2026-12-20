@@ -9,6 +9,7 @@
 
 #include "layout.h"
 #include "menu_font.h"
+#include "menu_font_ar.h"
 #include "ui_layout.h"
 
 static int g_fail;
@@ -65,6 +66,38 @@ static void test_font_and_typography(void) {
 
     /* Real GPOS kerning pair exists for proportional Latin uppercase */
     CHECK(ui_font_kern('A', 'V') < -0.01f || ui_font_kern('T', 'o') < -0.01f);
+
+    /* Name Entry's Arabic atlas: every Arabic Presentation Forms-B letter form (U+FE80..U+FEFC: hamza .. yaa and the
+     * lam-alef ligatures) and alef maksura's initial and medial forms (U+FBE8, U+FBE9), all rtl_visual_line gives for
+     * the letters Name Entry takes (arabic/test.cpp), have an outline inside the atlas; nothing else is in it */
+    for (uint32_t i = 0; i < 2 + 0xFEFDu - 0xFE80u; i++) {
+        uint32_t cp = i < 2 ? 0xFBE8u + i : 0xFE80u + i - 2;
+        const UiGlyph *g = ui_font_ar_glyph(cp);
+        CHECK(g && g->cp == cp && g->adv > 0.1f && g->adv < 2.0f);
+        CHECK(g && g->al >= 0.0f && g->ar <= 1.0f && g->at >= 0.0f && g->ab <= 1.0f && g->ar > g->al && g->ab > g->at);
+    }
+    CHECK(MENU_FONT_AR_GLYPH_COUNT == 0xFEFC - 0xFE80 + 1 + 2);
+    CHECK(ui_font_ar_glyph(0x0627u) == NULL && ui_font_ar_glyph('A') == NULL && ui_font_ar_glyph(0xFEFDu) == NULL);
+    CHECK(ui_font_ar_glyph(0xFBE7u) == NULL && ui_font_ar_glyph(0xFBEAu) == NULL);
+    int ar_bytes = MENU_FONT_AR_ATLAS_W * MENU_FONT_AR_ATLAS_H * 4;
+    uint8_t *ar = (uint8_t *)malloc((size_t)ar_bytes);
+    CHECK(ar != NULL);
+    CHECK(ui_font_ar_decompress_rgba(ar, ar_bytes - 1) == 0);
+    CHECK(ui_font_ar_decompress_rgba(ar, ar_bytes) == 1);
+    long ar_ink = 0, ar_same = 1;
+    for (int i = 0; i < ar_bytes; i += 4) {
+        ar_ink += ar[i] > 128;
+        ar_same &= ar[i] == ar[i + 1] && ar[i] == ar[i + 2] && ar[i] == ar[i + 3];
+    }
+    CHECK(ar_ink > 10000 && ar_same);
+    /* the alef's isolated form is inked (its atlas rectangle holds distances above the edge) */
+    const UiGlyph *alef = ui_font_ar_glyph(0xFE8Du);
+    int ink_alef = 0;
+    for (int y = (int)(alef->at * MENU_FONT_AR_ATLAS_H); y < (int)(alef->ab * MENU_FONT_AR_ATLAS_H); y++)
+        for (int x = (int)(alef->al * MENU_FONT_AR_ATLAS_W); x < (int)(alef->ar * MENU_FONT_AR_ATLAS_W); x++)
+            ink_alef += ar[(y * MENU_FONT_AR_ATLAS_W + x) * 4] > 128;
+    CHECK(ink_alef > 20);
+    free(ar);
 
     /* Wrapping respects max width */
     const char *para = "A Link Between Worlds native port workspace wraps clean prose onto lines.";
@@ -339,6 +372,38 @@ static void test_responsive_breakpoints_and_hit(void) {
             CHECK(rects_disjoint(nl.space_btn, nl.del_btn));
             CHECK(rects_disjoint(nl.del_btn, nl.cancel_btn));
             CHECK(rects_disjoint(nl.cancel_btn, nl.ok_btn));
+            CHECK(nl.lang_btn.w == 0.0f && nl.key_cp[0] == 'A' && nl.key_cp[66] == '?');
+
+            /* with the Arabic letters: the switch key in front of the four buttons, same rows */
+            for (int page = UI_NE_LATIN_SWITCH; page <= UI_NE_ARABIC; page++) {
+                UiNeLayout al;
+                ui_ne_layout_compute_page(&al, &nm, page);
+                CHECK(rect_inside(al.outer, vp));
+                CHECK(al.nkeys == (page == UI_NE_ARABIC ? 51 : 67));
+                for (int k = 0; k < al.nkeys; k++) {
+                    CHECK(al.keys[k].w > 2.0f && al.keys[k].h > 2.0f);
+                    CHECK(rect_inside(al.keys[k], al.outer) && rect_inside(al.keys[k], vp));
+                    for (int j = 0; j < k; j++) CHECK(rects_disjoint(al.keys[j], al.keys[k]));
+                    CHECK(rects_disjoint(al.keys[k], al.lang_btn));
+                }
+                UiRect btn[5] = { al.lang_btn, al.space_btn, al.del_btn, al.cancel_btn, al.ok_btn };
+                for (int b = 0; b < 5; b++) {
+                    CHECK(btn[b].w > 2.0f && rect_inside(btn[b], al.outer) && rect_inside(btn[b], vp));
+                    if (b) CHECK(rects_disjoint(btn[b - 1], btn[b]) && btn[b - 1].x < btn[b].x);
+                }
+                CHECK(al.outer.h == nl.outer.h && al.ok_btn.y == nl.ok_btn.y);
+                if (page == UI_NE_ARABIC) {
+                    /* alef .. zay from the right; hamza ends the third row; the digits row as on the Latin keypad */
+                    CHECK(al.key_cp[0] == 0x0627 && al.key_cp[10] == 0x0632 && al.keys[0].x > al.keys[10].x);
+                    CHECK(al.key_cp[30] == 0x0621 && al.key_cp[31] == 0x0623 && al.key_cp[35] == 0x0626);
+                    CHECK(al.key_cp[36] == '0' && al.key_cp[50] == '?' && al.keys[36].x < al.keys[50].x);
+                    for (int k = 0; k < 36; k++)
+                        CHECK((al.key_cp[k] >= 0x0621 && al.key_cp[k] <= 0x063A) ||
+                              (al.key_cp[k] >= 0x0641 && al.key_cp[k] <= 0x064A));
+                } else {
+                    for (int k = 0; k < 67; k++) CHECK(al.key_cp[k] == nl.key_cp[k]);
+                }
+            }
         }
     }
 }
