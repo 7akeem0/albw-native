@@ -691,8 +691,8 @@ static int check_file(VromWalkCtx *ctx, uint8_t *e) {
     return 0;
 }
 
-/* Arabic owns only the translated paths. Build all of them from the same
- * verified EU image, even if no loose-file directory exists. */
+/* Arabic owns only the translated paths. Build all of them from the player's
+ * verified ROM (European or American), even if no loose-file directory exists. */
 static int translate_file(VromWalkCtx *ctx, uint8_t *e, size_t n) {
     uint64_t start = rd64(e + 8);
     uint64_t available = rom.romfs_l3_size - ctx->meta_size;
@@ -984,7 +984,7 @@ static const char * vrom_mount_locked(void) {
             snprintf(vrom_refused, sizeof vrom_refused, "%s could not be used", need);
             rc = -2;
         }
-    int missing = albw_arabic && ctx->translated != arabic_archive_count();
+    int missing = albw_arabic && ctx->translated != arabic_archive_count(rom.usa);
     free(ctx->dvis);
     free(ctx->fvis);
     if (rc != 0 || missing || ctx->n_extents == 0) {
@@ -1016,13 +1016,9 @@ static void vrom_init_locked(void) {
     const char *trace = getenv("ALBW_ARABIC_TRACE");
     albw_arabic_trace = trace && *trace && *trace != '0';
     cfg_language();
-    /* the Arabic overlay translates the European archives (EU/, EU_English/): an American ROM has none of them */
-    int usa_arabic = rom.usa && albw_arabic;
-    if (usa_arabic) albw_arabic = 0;
+    /* Arabic replaces this ROM's region archives (EU/ and EU_English/, or US/ and US_English/: arabic/archive.c) */
     const char *failure = vrom_mount_locked();
-    if (usa_arabic) {
-        fprintf(stderr, "Arabic: not mounted (it needs the European ROM), using English\n");
-    } else if (albw_files_lang) {
+    if (albw_files_lang) {
         const char *name = files_langs[albw_files_lang].name;
         if (failure) {
             fprintf(stderr, "%s: not mounted (%s), using English\n", name, failure);
@@ -1038,7 +1034,7 @@ static void vrom_init_locked(void) {
         albw_arabic = 0;
         vrom_mount_locked();
     } else {
-        fprintf(stderr, "Arabic: mounted %u files\n", (unsigned)arabic_archive_count());
+        fprintf(stderr, "Arabic: mounted %u files\n", (unsigned)arabic_archive_count(rom.usa));
     }
 }
 
@@ -2392,6 +2388,7 @@ static const struct { uint32_t tag; int usa; const char *lang; } fs_tags[] = {
     {0x45505246u, 0, "Portuguese"},   /* FRPE */
     {0x45435246u, 0, "Chinese"},      /* FRCE */
     {0x55415246u, 1, NULL},           /* FRAU */
+    {0x41555246u, 1, "Arabic"},       /* FRUA */
     {0x54505246u, 1, "Portuguese"},   /* FRPT */
     {0x55435246u, 1, "Chinese"},      /* FRCU */
 };
