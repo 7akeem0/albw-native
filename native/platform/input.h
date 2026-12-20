@@ -47,7 +47,8 @@
  *   <ACTION> = <binding>                see "actions" and "bindings"
  *
  *   [gamepad]                           defaults for every controller
- *   layout = positional | labels        what "auto" means for A/B/X/Y:
+ *   layout = positional | labels | xbox        what "auto" means for A/B/X/Y:
+ *                                         xbox: south = A, east = B, west = X, north = Y
  *                                         positional (default): Nintendo positions, east = A,
  *                                           south = B, north = X, west = Y on every controller
  *                                         labels: the button printed A/B/X/Y is the 3DS A/B/X/Y
@@ -127,7 +128,7 @@ typedef enum InAction {
 } InAction;
 
 enum { IN_UNSET = -1 };                                      /* per-controller: inherit */
-enum { IN_LAYOUT_POSITIONAL = 0, IN_LAYOUT_LABELS = 1 };
+enum { IN_LAYOUT_POSITIONAL = 0, IN_LAYOUT_LABELS = 1, IN_LAYOUT_XBOX = 2 };
 enum { IN_STICK_NONE = 0, IN_STICK_LEFT = 1, IN_STICK_RIGHT = 2 };
 enum { IN_MULTI_ACTIVE = 0, IN_MULTI_ANY = 1 };
 
@@ -180,6 +181,40 @@ union SDL_Event;
 int input_init(void);                                   /* after SDL_Init(SDL_INIT_GAMEPAD) */
 void input_shutdown(void);
 void input_handle_event(const union SDL_Event *e);      /* every event plat_poll() receives */
+/* Convert physical face buttons to menu actions (south confirms, east cancels).
+ * Android: follows the controller's A/B/X/Y layout. Desktop: returns `button` unchanged.
+ * Leave capture events in their original physical coordinates. */
+int input_menu_button(uint32_t id, int button);
+/* input_menu_button's inverse: the physical face button that acts as menu button `menu` (SDL south =
+ * confirm, east = cancel / close, west = reset, north = the alternate action) on controller id */
+int input_menu_physical(uint32_t id, int menu);
+/* the name printed on physical button `button` of controller id ("A", "B", "Cross", ...; the Xbox name of
+ * its position when SDL does not know, or for id 0) */
+const char *input_button_label(uint32_t id, int button);
+/* the menu legends' button names for controller id (0: none connected), from the effective mapping:
+ * the button that really confirms, cancels, resets or does the alternate action, as it is printed */
+typedef struct { const char *confirm, *cancel, *reset, *alt; } InputMenuLabels;
+void input_menu_labels(uint32_t id, InputMenuLabels *out);
+uint32_t input_active_pad(char *name, size_t size);
+/* the active controller's GUID (its [gamepad <GUID>] key) into guid; 0, or -1 (guid "") with none */
+int input_active_pad_guid(char *guid, size_t size);
+/* PR #152 F8 review: whether an event that changed the active controller from `before` to `after` (input_active_pad
+ * before and after it) moves an armed menu prompt off `armed`, the controller active when it was armed (0: none) */
+int input_active_pad_left(uint32_t armed, uint32_t before, uint32_t after);
+/* the profile a menu edit of `field` (an InAction's binding, or IN_EDIT_LAYOUT) changes for the controller
+ * with this GUID: its override when that sets the field (*is_override = 1), else the [gamepad] defaults
+ * (inherited fields; NULL / "" GUID: the defaults). A pointer into c. */
+enum { IN_EDIT_LAYOUT = -1 };
+InputPadProfile *input_edit_profile(InputConfig *c, const char *guid, int field, int *is_override);
+/* PR #152 F8: the controller half of the menu's "Reset controls to default", one scope per reset. Armed for
+ * the active controller: when its own [gamepad <GUID>] section sets a binding ("this controller"), the reset
+ * clears only that section's bindings (they inherit the [gamepad] values again); otherwise it restores the
+ * [gamepad] bindings, which every controller without its own binding uses ("all controllers"). The target is
+ * fixed when armed. apply returns 1 (this controller), 0 (all controllers), or -1 and changes nothing when
+ * the armed controller is gone or its section no longer exists. */
+typedef struct InputPadReset { uint32_t id; char guid[33]; int own; } InputPadReset;
+void input_pad_reset_arm(InputPadReset *r);
+int input_pad_reset_apply(const InputPadReset *r, InputConfig *c);
 int input_pad_count(void);                              /* controllers connected now */
 /* Once per frame: fills in->cpad_*, cstick_*, menu, motion, accel, gyro, controllers and
  * returns the 3DS button bits from the keyboard (*kb), controllers (*gp) and the circle-pad

@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import platform
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # noqa: E402
 from albw_jobs import albw_jobs  # noqa: E402
 import buildcache  # noqa: E402
@@ -47,11 +48,18 @@ ARM_FLAGS = ["-march=armv8-a", "-mfpu=neon-fp-armv8", "-mfloat-abi=hard", "-fsig
 # or pcs("aapcs") declarations (SDL, OpenGL). ARMv8 in AArch32: every Android device that runs 32-bit apps.
 NDK = os.environ.get("ANDROID_NDK_HOME") or os.path.join(os.path.expanduser("~"), "Android", "Sdk", "ndk", "30.0.14904198")
 ANDROID_API = "24"
-_NDK_SYSROOT = os.path.join(NDK, "toolchains", "llvm", "prebuilt", "linux-x86_64", "sysroot")
+_NDK_HOST = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
+_NDK_SYSROOT = os.path.join(NDK, "toolchains", "llvm", "prebuilt", _NDK_HOST, "sysroot")
 ANDROID_TARGET = "armv7a-linux-gnueabihf"
 ANDROID_FLAGS = ["-march=armv8-a", "-mfpu=neon-fp-armv8", "-mfloat-abi=hard", "-fsigned-char", "-ffp-contract=off",
                  "-fPIC", "-femulated-tls", "-D__ANDROID__", "-D__ANDROID_API__=" + ANDROID_API, "-D__ANDROID_MIN_SDK_VERSION__=" + ANDROID_API,
                  "--sysroot=" + _NDK_SYSROOT, "-isystem", os.path.join(_NDK_SYSROOT, "usr", "include", "arm-linux-androideabi")]
+ARM64_BRIDGE = None   # --arch android-arm64: the layout bridge executable (tools/arm64/compile.py build_bridge)
+# --arch android-arm64: what else makes an object besides the compile command and the source (JobCache
+# key): the bridge's source, the in-place source rewrites, the bridge's build rules; and the backend
+ARM64_KEY_FILES = tuple(os.path.join(os.path.dirname(os.path.abspath(__file__)), "arm64", f)
+                        for f in ("layout_bridge.cpp", "source_fixes.py", "compile.py"))
+ARM64_LLC = "llc"     # the llc next to the clang that builds the IR (main())
 ARCH64 = False  # --arch x86_64 (build/decomp64): low-4GB mode, see native/64BIT.md
 COMPAT = os.path.join(ROOT, "native", "albw_native.h")
 
@@ -858,6 +866,30 @@ def static_init(obj):
     return None
 
 
+def run_compile(cmd):
+    """Keep the ARM32 frontend layout, then emit native AArch64 instructions."""
+    if ARM64_BRIDGE is None:
+        return subprocess.run(cmd, capture_output=True, text=True)
+    output = cmd[cmd.index("-o") + 1]
+    front, lowered = output + ".arm32.ll", output + ".arm64.ll"
+    front_cmd = [x for x in cmd if x != "-c"]
+    front_cmd[front_cmd.index("-o") + 1] = front
+    front_cmd += ["-S", "-emit-llvm"]
+    try:
+        for command in (front_cmd, [ARM64_BRIDGE, front, lowered],
+                        [ARM64_LLC, "-relocation-model=pic", "-filetype=obj", "--function-sections", "--data-sections", "--emulated-tls", lowered, "-o", output]):
+            r = subprocess.run(command, capture_output=True, text=True)
+            if r.returncode:
+                return r
+        return r
+    finally:
+        for path in (front, lowered):
+            if path == front and os.environ.get("ALBW_ARM64_KEEP_IR") == "1":
+                continue
+            if os.path.exists(path):
+                os.remove(path)
+
+
 class JobCache:
     """What each job's last build or check found (<OUT>/.cache/jobs.json), so that a rebuild with
     nothing changed runs no tool at all, and a job whose inputs changed is rebuilt even when the
@@ -904,6 +936,16 @@ class JobCache:
         for s in self.SCRIPTS:
             parts += [s, self.digests.digest(os.path.join(here, s)) or "<missing>"]
         parts += [buildcache.tool_id(t) for t in self.TOOLS]
+        if ARM64_BRIDGE:
+            # (android-arm64 only: the other targets' keys stay as they were)
+            parts.append("arm64")
+            for f in ARM64_KEY_FILES:
+                parts += [os.path.basename(f), self.digests.digest(f) or "<missing>"]
+            parts += ["layout_bridge", self.digests.digest(ARM64_BRIDGE) or "<missing>",
+                      buildcache.tool_id(ARM64_LLC)]
+            # the NDK's sysroot headers are outside the include scan: its revision stands for them
+            from arm64.compile import ndk_revision
+            parts += ["ndk", ndk_revision(NDK) or "<unknown>"]
         if buildcache.compiler_env():   # CPATH and the like (none set: the key is as before)
             parts.append(buildcache.compiler_env())
         self.tools = buildcache.sha256_text(*parts)
@@ -1035,6 +1077,9 @@ def build_one(job):
 def _build_one(job):
     path, addrs, decomp_flags = job
     src = os.path.join(OUT, path)
+    if ARM64_BRIDGE:
+        from arm64.source_fixes import fix_source
+        fix_source(src)  # integer-register player-state flag; see tools/armpatch.py
     obj = os.path.join(OUT, "obj", path + ".o")
     fin = os.path.join(OUT, "obj", path + ".final.o")
     os.makedirs(os.path.dirname(obj), exist_ok=True)
@@ -1073,8 +1118,12 @@ def _build_one(job):
     def compile_src():
         if jc:
             src_sha[0] = jc.digests.digest(src)
-        return subprocess.run(cmd + ["-o", obj, src], capture_output=True, text=True)
+        return run_compile(cmd + ["-o", obj, src])
     stale = not (os.path.exists(fin) and os.path.getmtime(fin) >= os.path.getmtime(src))
+    # ALBW_ARM64_FORCE_REBUILD=1: every object is rebuilt, the JobCache is not asked
+    force = bool(ARM64_BRIDGE) and os.environ.get("ALBW_ARM64_FORCE_REBUILD") == "1"
+    if force:
+        stale = True
     if cpp and pmf_call_fix.applies(path):
         # pointer-to-member calls -> ALBW_PMF_CALL (the game's PMFs are ARM-ABI, tools/pmf_call_fix.py):
         # rewritten in place (only when the text holds one, so a clean tree rebuilds nothing); an
@@ -1089,7 +1138,7 @@ def _build_one(job):
                     jc.mark_pmf_clean(src)
             except pmf_call_fix.PmfError as e:
                 return {"path": path, "addrs": addrs, "ok": False, "error": "pmf: %s" % e}
-    if jc:
+    if jc and not force:
         # the object of an unchanged job is reused with the result its last build or check found
         # (no llvm-nm / llvm-readelf); one built from another text, other headers, flags, tools or
         # addresses is rebuilt (the timestamp test above alone misses those)
@@ -1532,6 +1581,48 @@ def snapshot_op_new_size(out):
     return n, touched
 
 
+ARM64_FIXES_STAMP = ".arm64_source_fixes"
+
+
+def stage_snapshot_sources(snap_src, out, fixes_stamp=None, force=False):
+    """Copy the snapshot's texts into out where the copy is missing or older; returns the count.
+
+    fixes_stamp (--arch android-arm64): the digest of tools/arm64/source_fixes.py, which rewrites the
+    staged copies in place (so they are newer than the snapshot and never staged again by time). When
+    it differs from the one the copies were rewritten by, or with force, every copy whose bytes differ
+    from the snapshot's is staged again, so a changed or removed rewrite starts from the snapshot's text.
+    """
+    stamp_path = os.path.join(out, ARM64_FIXES_STAMP)
+    restage = force
+    if fixes_stamp is not None and not restage:
+        try:
+            with open(stamp_path, encoding="utf-8") as fh:
+                restage = fh.read().strip() != fixes_stamp
+        except FileNotFoundError:
+            restage = True
+
+    def differs(src, dst):
+        with open(src, "rb") as a, open(dst, "rb") as b:
+            return a.read() != b.read()
+    n = 0
+    for base, _, files in os.walk(snap_src):
+        rel = os.path.relpath(base, snap_src)
+        for f in files:
+            src, dst = os.path.join(base, f), os.path.join(out, rel, f)
+            if (not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src)
+                    or (restage and differs(src, dst))):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+                os.utime(dst)   # newer than any object built from an older text
+                n += 1
+    if fixes_stamp is not None and restage:
+        # written once the snapshot's texts are back: a build stopped after this point rewrites each
+        # copy from the snapshot's text when its job runs
+        with open(stamp_path, "w", encoding="utf-8") as fh:
+            fh.write(fixes_stamp + "\n")
+    return n
+
+
 def snapshot_main(a):
     """Compile the source snapshot (decomp/src, decomp/jobs.json) exactly as the converted build did:
     same flags (round-3 V4 stage 2), no conversion step, the snapshot's texts are final."""
@@ -1554,16 +1645,13 @@ def snapshot_main(a):
     if os.path.exists(rt3):
         RETURNS_THIS = set(json.load(open(rt3)))
     # sources and headers into build/decomp (fresh copies only where the snapshot is newer)
-    n = 0
-    for base, _, files in os.walk(os.path.join(snap, "src")):
-        rel = os.path.relpath(base, os.path.join(snap, "src"))
-        for f in files:
-            src, dst = os.path.join(base, f), os.path.join(OUT, rel, f)
-            if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(src, dst)
-                os.utime(dst)   # newer than any object built from an older text
-                n += 1
+    fixes_stamp = None
+    if ARM64_BRIDGE:   # the in-place ARM64 rewrites (tools/arm64/source_fixes.py) start from these texts
+        import hashlib
+        with open(os.path.join(ROOT, "tools", "arm64", "source_fixes.py"), "rb") as fh:
+            fixes_stamp = hashlib.sha256(fh.read()).hexdigest()
+    n = stage_snapshot_sources(os.path.join(snap, "src"), OUT, fixes_stamp,
+                               force=bool(ARM64_BRIDGE) and os.environ.get("ALBW_ARM64_FORCE_REBUILD") == "1")
     inc = os.path.join(OUT, "shared", "include")
     if os.path.isdir(inc):
         shutil.rmtree(inc)
@@ -1621,11 +1709,12 @@ def main():
     ap.add_argument("--snapshot", default="",
                     help="build from a source snapshot (tools/export_snapshot.py: decomp/), no Ghidra dump or decomp repo; "
                          "with --arch x86_64, <snapshot>/ghidra_alt/<ADDR>.c replaces a layout-critical matched source")
-    ap.add_argument("--arch", choices=("x86", "x86_64", "armhf", "android"), default="x86",
+    ap.add_argument("--arch", choices=("x86", "x86_64", "armhf", "android", "android-arm64"), default="x86",
                     help="x86 = 32-bit intermediate build; x86_64 = the release target (tracks 64-bit health). "
-                         "armhf = 32-bit ARM Linux (build/decomp-armhf); android = 32-bit ARM Android (build/decomp-android)")
+                         "armhf = 32-bit ARM Linux (build/decomp-armhf); android = 32-bit ARM Android (build/decomp-android); "
+                         "android-arm64 = experimental native AArch64 with ARM32 game layouts")
     a = ap.parse_args()
-    global OUT, TARGET, CTORS, ARCH64, FPFLAGS
+    global OUT, TARGET, CTORS, ARCH64, FPFLAGS, ARM64_BRIDGE, ARM64_LLC
     take_tree_lock()
     if a.arch == "armhf":
         OUT, TARGET, FPFLAGS = os.path.join(ROOT, "build", "decomp-armhf"), "armv7a-linux-gnueabihf", ARM_FLAGS
@@ -1633,6 +1722,14 @@ def main():
     if a.arch == "android":
         OUT, TARGET, FPFLAGS = os.path.join(ROOT, "build", "decomp-android"), ANDROID_TARGET, ANDROID_FLAGS
         os.environ["ALBW_ARCH"] = "android"
+    if a.arch == "android-arm64":
+        from pathlib import Path
+        from arm64.compile import build_bridge
+        llvm_bin = Path(shutil.which("clang")).parent
+        ARM64_BRIDGE = str(build_bridge(llvm_bin, Path(ROOT) / "build" / "arm64-tools"))
+        ARM64_LLC = str(llvm_bin / "llc")   # the frontend's own LLVM, as tools/arm64/link.py does
+        OUT, TARGET, FPFLAGS = os.path.join(ROOT, "build", "decomp-android-arm64"), ANDROID_TARGET, ANDROID_FLAGS
+        os.environ["ALBW_ARCH"] = "android-arm64"
     if a.arch == "x86_64":
         OUT, TARGET, ARCH64 = os.path.join(ROOT, "build", "decomp64"), "x86_64-linux-gnu", True
         os.environ["ALBW_ARCH"] = "x86_64"  # gen_stubs.system_symbols(): 64-bit libraries

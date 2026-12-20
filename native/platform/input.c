@@ -296,7 +296,7 @@ static int in_clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi :
 
 static void in_sanitize(InputConfig *c) {
     InputPadProfile *p = &c->pad;
-    if (p->layout != IN_LAYOUT_LABELS) p->layout = IN_LAYOUT_POSITIONAL;
+    if (p->layout != IN_LAYOUT_LABELS && p->layout != IN_LAYOUT_XBOX) p->layout = IN_LAYOUT_POSITIONAL;
     if (p->circle_pad < 0 || p->circle_pad > 2) p->circle_pad = IN_STICK_LEFT;
     if (p->c_stick < 0 || p->c_stick > 2) p->c_stick = IN_STICK_RIGHT;
     p->stick_deadzone = in_clampi(p->stick_deadzone, 0, 99);
@@ -348,6 +348,18 @@ static void in_resolve_labels(in_Pad *p) {
     }
 }
 
+static const SDL_GamepadButton in_xbox_face[4] = {
+    SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH
+};
+
+static SDL_GamepadButton in_face(const in_Pad *p, int action) {
+    static const SDL_GamepadButton nintendo[4] = {
+        SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST
+    };
+    if (p->p.layout == IN_LAYOUT_LABELS) return p->label_btn[action];
+    return p->p.layout == IN_LAYOUT_XBOX ? in_xbox_face[action] : nintendo[action];
+}
+
 static void in_compile_pad(in_Pad *p) {
     const InputPadProfile *d = &g_input_cfg.pad, *o = in_find_override(&g_input_cfg, p->guid);
     in_Profile *P = &p->p;
@@ -362,8 +374,6 @@ static void in_compile_pad(in_Pad *p) {
 #undef PICK
     P->has_override = o != NULL;
     in_resolve_labels(p);
-    static const SDL_GamepadButton POS[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH,
-                                             SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
     char err[128];
     for (int a = 0; a < IN_ACTION_COUNT; a++) {
         const char *t = o && o->bind[a][0] ? o->bind[a] : d->bind[a];
@@ -373,7 +383,7 @@ static void in_compile_pad(in_Pad *p) {
                 in_Elem *e = &P->bind[a].a[i].e[k];
                 if (e->kind == EL_AUTO) {
                     e->kind = EL_BTN;
-                    e->idx = (int16_t)(P->layout == IN_LAYOUT_LABELS ? p->label_btn[a] : POS[a]);
+                    e->idx = (int16_t)in_face(p, a);
                 } else if (e->kind == EL_LABEL) {
                     e->kind = EL_BTN;
                     e->idx = (int16_t)p->label_btn[e->idx];
@@ -586,6 +596,126 @@ static void in_capture(const char *name, uint32_t id) {
     snprintf(in_cap_name, sizeof in_cap_name, "%s", name);
     in_cap_id = id;
     in_cap_new = 1;
+}
+
+uint32_t input_active_pad(char *name, size_t size) {
+    pthread_mutex_lock(&in_mu);
+    in_Pad *p = in_find_pad(in_active_id);
+    uint32_t id = p ? p->id : 0;
+    if (name && size) snprintf(name, size, "%s", p ? p->name : "");
+    pthread_mutex_unlock(&in_mu);
+    return id;
+}
+
+static int in_menu_face(uint32_t id, int button) {
+    pthread_mutex_lock(&in_mu);
+    in_Pad *p = in_find_pad(id);
+    if (p) for (int a = IN_A; a <= IN_Y; ++a) {
+        if ((int)in_face(p, a) == button) {
+            button = in_xbox_face[a];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&in_mu);
+    return button;
+}
+
+int input_menu_button(uint32_t id, int button) {
+#ifdef ALBW_ANDROID
+    return in_menu_face(id, button);
+#else
+    /* Desktop: south accepts and east cancels whatever the layout (the legends name those buttons as
+     * the controller prints them: input_menu_labels). */
+    (void)in_menu_face;
+    (void)id;
+    return button;
+#endif
+}
+
+/* in_menu_face's inverse: the physical face button that in_menu_face turns into `menu` */
+static int in_menu_physical_face(uint32_t id, int menu) {
+    pthread_mutex_lock(&in_mu);
+    in_Pad *p = in_find_pad(id);
+    if (p) for (int a = IN_A; a <= IN_Y; ++a) {
+        if ((int)in_xbox_face[a] == menu) {
+            menu = (int)in_face(p, a);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&in_mu);
+    return menu;
+}
+
+int input_menu_physical(uint32_t id, int menu) {
+#ifdef ALBW_ANDROID
+    return in_menu_physical_face(id, menu);
+#else
+    (void)in_menu_physical_face;
+    (void)id;
+    return menu;
+#endif
+}
+
+/* the name printed on a face button: SDL's label for this controller, else the Xbox name of its position
+ * (SDL's own convention: south A, east B, west X, north Y) */
+static const char *in_label_text(SDL_GamepadButtonLabel l, int button) {
+    switch (l) {
+    case SDL_GAMEPAD_BUTTON_LABEL_A: return "A";
+    case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
+    case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
+    case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
+    case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross";
+    case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
+    case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square";
+    case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
+    default: break;
+    }
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return "A";
+    case SDL_GAMEPAD_BUTTON_EAST: return "B";
+    case SDL_GAMEPAD_BUTTON_WEST: return "X";
+    case SDL_GAMEPAD_BUTTON_NORTH: return "Y";
+    default: return "?";
+    }
+}
+
+const char *input_button_label(uint32_t id, int button) {
+    pthread_mutex_lock(&in_mu);
+    in_Pad *p = id ? in_find_pad(id) : NULL;
+    SDL_GamepadButtonLabel l = p ? SDL_GetGamepadButtonLabel(p->gp, (SDL_GamepadButton)button)
+                                 : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+    pthread_mutex_unlock(&in_mu);
+    return in_label_text(l, button);
+}
+
+static void in_menu_labels_for(uint32_t id, int android, InputMenuLabels *out) {
+    static const int menu[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
+                                SDL_GAMEPAD_BUTTON_NORTH};
+    const char **dst[4] = {&out->confirm, &out->cancel, &out->reset, &out->alt};
+    for (int m = 0; m < 4; ++m) {
+        int phys = android ? in_menu_physical_face(id, menu[m]) : menu[m];
+        *dst[m] = input_button_label(id, phys);
+    }
+}
+
+void input_menu_labels(uint32_t id, InputMenuLabels *out) {
+#ifdef ALBW_ANDROID
+    in_menu_labels_for(id, 1, out);
+#else
+    in_menu_labels_for(id, 0, out);
+#endif
+}
+
+int input_active_pad_guid(char *guid, size_t size) {
+    pthread_mutex_lock(&in_mu);
+    in_Pad *p = in_find_pad(in_active_id);
+    if (guid && size) snprintf(guid, size, "%s", p ? p->guid : "");
+    pthread_mutex_unlock(&in_mu);
+    return p ? 0 : -1;
+}
+
+int input_active_pad_left(uint32_t armed, uint32_t before, uint32_t after) {
+    return after != before && after != armed;   /* a hot-plug made the first controller active: not a switch */
 }
 
 int input_pad_count(void) {
@@ -1187,8 +1317,8 @@ static int in_parse_file(const char *path, InputConfig *c) {
             in_err_add("line %d: unknown action \"%s\"", ln, k), bad++;
         } else if (!strcasecmp(k, "name") && prof != &c->pad) {
             snprintf(prof->name, sizeof prof->name, "%s", v);
-        } else if (!strcasecmp(k, "layout") && (!strcasecmp(v, "positional") || !strcasecmp(v, "labels"))) {
-            prof->layout = !strcasecmp(v, "labels") ? IN_LAYOUT_LABELS : IN_LAYOUT_POSITIONAL;
+        } else if (!strcasecmp(k, "layout") && (!strcasecmp(v, "positional") || !strcasecmp(v, "labels") || !strcasecmp(v, "xbox"))) {
+            prof->layout = !strcasecmp(v, "xbox") ? IN_LAYOUT_XBOX : !strcasecmp(v, "labels") ? IN_LAYOUT_LABELS : IN_LAYOUT_POSITIONAL;
         } else if (!strcasecmp(k, "circle_pad") && (n = in_parse_stick(v)) >= 0) {
             prof->circle_pad = n;
         } else if (!strcasecmp(k, "c_stick") && (n = in_parse_stick(v)) >= 0) {
@@ -1266,7 +1396,7 @@ static int in_mkdirs(const char *file) {
 static const char *in_stick_str(int s) { return s == IN_STICK_LEFT ? "left" : s == IN_STICK_RIGHT ? "right" : "none"; }
 
 static void in_write_profile(FILE *f, const InputPadProfile *p, int is_default) {
-    if (p->layout != IN_UNSET) fprintf(f, "layout = %s\n", p->layout == IN_LAYOUT_LABELS ? "labels" : "positional");
+    if (p->layout != IN_UNSET) fprintf(f, "layout = %s\n", p->layout == IN_LAYOUT_XBOX ? "xbox" : p->layout == IN_LAYOUT_LABELS ? "labels" : "positional");
     if (p->circle_pad != IN_UNSET) fprintf(f, "circle_pad = %s\n", in_stick_str(p->circle_pad));
     if (p->c_stick != IN_UNSET) fprintf(f, "c_stick = %s\n", in_stick_str(p->c_stick));
     if (p->stick_deadzone != IN_UNSET) fprintf(f, "stick_deadzone = %d\n", p->stick_deadzone);
@@ -1457,6 +1587,53 @@ int input_controllers(InputControllerInfo *out, int max) {
     int total = in_npads;
     pthread_mutex_unlock(&in_mu);
     return total;
+}
+
+InputPadProfile *input_edit_profile(InputConfig *c, const char *guid, int field, int *is_override) {
+    InputPadProfile *o = NULL;
+    if (guid && guid[0]) o = (InputPadProfile *)in_find_override(c, guid);
+    int set = 0;
+    if (o) {
+        if (field == IN_EDIT_LAYOUT) set = o->layout != IN_UNSET;
+        else if ((unsigned)field < IN_ACTION_COUNT) set = o->bind[field][0] != 0;
+    }
+    if (is_override) *is_override = set;
+    return set ? o : &c->pad;
+}
+
+/* "this controller" (own = 1): its section sets at least one binding, the rows the menu marks "(this
+ * controller)"; a section with only a layout or stick settings has no bindings of its own to clear */
+void input_pad_reset_arm(InputPadReset *r) {
+    memset(r, 0, sizeof *r);
+    pthread_mutex_lock(&in_mu);
+    in_ensure_cfg();
+    in_Pad *p = in_find_pad(in_active_id);
+    if (p) {
+        r->id = p->id;
+        snprintf(r->guid, sizeof r->guid, "%s", p->guid);
+        const InputPadProfile *o = in_find_override(&g_input_cfg, r->guid);
+        for (int a = 0; o && a < IN_ACTION_COUNT && !r->own; a++) r->own = o->bind[a][0] != 0;
+    }
+    pthread_mutex_unlock(&in_mu);
+}
+
+int input_pad_reset_apply(const InputPadReset *r, InputConfig *c) {
+    pthread_mutex_lock(&in_mu);
+    int gone = r->id && !in_find_pad(r->id);   /* disconnected since armed (a reconnect gets a new id) */
+    pthread_mutex_unlock(&in_mu);
+    if (gone) return -1;
+    if (r->own) {
+        InputPadProfile *o = (InputPadProfile *)in_find_override(c, r->guid);
+        if (!o) return -1;
+        for (int a = 0; a < IN_ACTION_COUNT; a++) o->bind[a][0] = 0;   /* inherit the [gamepad] values again */
+        return 1;
+    }
+    InputConfig *d = malloc(sizeof *d);
+    if (!d) return -1;
+    input_defaults(d);
+    memcpy(c->pad.bind, d->pad.bind, sizeof c->pad.bind);
+    free(d);
+    return 0;
 }
 
 int input_effective_binding(uint32_t id, InAction a, char *out, size_t n) {

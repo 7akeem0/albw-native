@@ -13,6 +13,12 @@
 #endif
 #include "cityhash.h"
 #include "texpack.h"
+#ifdef ALBW_ANDROID
+#include <unistd.h>
+extern int albw_prepare_textures(void);
+extern int albw_open_texture(const char *name);
+static int g_tree_files;
+#endif
 
 #define STBI_ASSERT(x) ((void)0)   /* assert() would need __assert_fail, which the Windows loader does not provide */
 #define STB_IMAGE_IMPLEMENTATION
@@ -71,11 +77,41 @@ static int try_dir(const char *base, const char *sub) {
     return 1;
 }
 static char *slurp(const char *path, size_t *n, size_t max_bytes) {
-    FILE *f = fopen(path, "rb");
+    FILE *f;
+#ifdef ALBW_ANDROID
+    if (g_tree_files > 0) {
+        const char *leaf = strrchr(path, '/');
+        int fd = albw_open_texture(leaf ? leaf + 1 : path);
+        if (fd < 0) return NULL;
+        f = fdopen(fd, "rb");
+        if (!f) close(fd);
+    } else
+#endif
+    f = fopen(path, "rb");
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    long sz = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        /* not seekable (Android: a document provider may hand over a pipe): read to EOF, same cap */
+        size_t cap = 0, len = 0;
+        char *b = NULL;
+        for (;;) {
+            if (len == cap) {
+                size_t nc = cap ? cap * 2 : 65536;
+                if (nc > max_bytes + 1) nc = max_bytes + 1;   /* one byte over: "too big" */
+                char *nb = nc > cap ? (char *)realloc(b, nc) : NULL;
+                if (!nb) { free(b); b = NULL; break; }
+                b = nb, cap = nc;
+            }
+            size_t got = fread(b + len, 1, cap - len, f);
+            len += got;
+            if (len > max_bytes || (got == 0 && ferror(f))) { free(b); b = NULL; break; }
+            if (got == 0) break;
+        }
+        fclose(f);
+        if (!b || !len) { free(b); return NULL; }
+        *n = len;
+        return b;
+    }
     if (sz <= 0 || (uint64_t)sz > (uint64_t)max_bytes) { fclose(f); return NULL; }
     char *b = (char *)malloc((size_t)sz);
     if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
@@ -104,6 +140,12 @@ static void init(void) {
         if (xdg && *xdg) snprintf(base, sizeof base, "%s/albw-port/texture-pack", xdg);
         else if (home) snprintf(base, sizeof base, "%s/.local/share/albw-port/texture-pack", home);
     }
+#ifdef ALBW_ANDROID
+    if ((!env || !*env) && (g_tree_files = albw_prepare_textures()) > 0) {
+        snprintf(g_dir[g_ndir++], sizeof g_dir[0], "Azahar");
+        goto read_manifest;
+    }
+#endif
     if (!base[0]) return;
     size_t bl = strlen(base);
     while (bl > 1 && (base[bl - 1] == '/' || base[bl - 1] == '\\')) base[--bl] = 0;
@@ -128,6 +170,9 @@ static void init(void) {
         }
         snprintf(g_dir[g_ndir++], sizeof g_dir[0], "%s", base);
     }
+#ifdef ALBW_ANDROID
+read_manifest:
+#endif
     for (int i = 0; i < g_ndir; i++) {
         char pj[1700];
         size_t n = 0;
@@ -143,7 +188,11 @@ static void init(void) {
         } else g_on = 1;   /* a bare folder of tex1_ files: Azahar's defaults (new hash) */
     }
     if (g_on) {
+#ifdef ALBW_ANDROID
+        long n = g_tree_files > 0 ? g_tree_files : count_tex_files(g_dir[0]);
+#else
         long n = count_tex_files(g_dir[0]);
+#endif
         if (n >= 0) fprintf(stderr, "texpack: replacement textures from %s (%ld files, flip %d)\n", g_dir[0], n, g_flip);
         else fprintf(stderr, "texpack: replacement textures from %s (flip %d)\n", g_dir[0], g_flip);
     }

@@ -11,6 +11,7 @@
 #ifdef ALBW_ANDROID
 #include <SDL3/SDL.h>
 #include <android/log.h>
+#include <jni.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
@@ -21,6 +22,34 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unwind.h>
+
+/* The Android folder picker grants read access to the selected Azahar tree.
+ * The decoder worker owns each detached descriptor returned by Java. */
+static int texture_call(const char *method, const char *signature, const char *name) {
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
+    if (!env || (*env)->PushLocalFrame(env, 8) < 0) return -1;
+    jobject activity = SDL_GetAndroidActivity();
+    jclass cls = activity ? (*env)->GetObjectClass(env, activity) : NULL;
+    jmethodID mid = cls ? (*env)->GetMethodID(env, cls, method, signature) : NULL;
+    int result = -1;
+    if (mid && name) {
+        jstring key = (*env)->NewStringUTF(env, name);
+        if (key) result = (*env)->CallIntMethod(env, activity, mid, key);
+    } else if (mid && !strcmp(signature, "()V")) {
+        (*env)->CallVoidMethod(env, activity, mid);
+        result = 0;
+    } else if (mid) result = (*env)->CallIntMethod(env, activity, mid);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        fprintf(stderr, "texpack: Android call %s failed\n", method);
+        result = -1;
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return result;
+}
+int albw_choose_textures(void) { return texture_call("albwChooseTextures", "()V", NULL); }
+int albw_prepare_textures(void) { return texture_call("albwPrepareTextures", "()I", NULL); }
+int albw_open_texture(const char *name) { return texture_call("albwOpenTexture", "(Ljava/lang/String;)I", name); }
 
 static char g_base[1024];
 
@@ -168,17 +197,25 @@ void albw_android_setup(void) {
         snprintf(d, sizeof d, "%s/%s/albw-port", g_base, sub[i][1]);   /* the files written there assume it exists */
         mkdir(d, 0755);
     }
-    {   /* folders a person adds files to over USB / adb (save sets, a texture pack): group-writable like the
-         * data folder Android makes (adb's shell is in its group, the app owns them). Made 0755, they took
-         * nothing from outside: no way to add a speed-run save set on a phone */
+    /* ALBW_ANDROID_SHARED_DIRS_BEGIN (native/platform/test/android_dirs_test.c) */
+    {   /* folders a person adds files to over USB / adb (save sets, a texture pack, the Portuguese and Chinese
+         * translations): group-writable like the data folder Android makes (adb's shell is in its group, the app
+         * owns them). Made 0755, they took nothing from outside: no way to add a speed-run save set on a phone */
         static const char *const shared[] = {".local/share/albw-port", ".local/share/albw-port/save-sets",
-                                             ".local/share/albw-port/texture-pack"};
-        for (int i = 0; i < 3; i++) {
+                                             ".local/share/albw-port/texture-pack", ".local/share/albw-port/portuguese",
+                                             ".local/share/albw-port/chinese"};
+        for (size_t i = 0; i < sizeof shared / sizeof *shared; i++) {
             snprintf(d, sizeof d, "%s/%s", g_base, shared[i]);
-            mkdir(d, 02775);
-            if (chmod(d, 02775)) fprintf(stderr, "android: cannot open %s to other programs (%s)\n", d, strerror(errno));
+            if (mkdir(d, 02775) && errno != EEXIST)
+                fprintf(stderr, "android: cannot make %s (%s)\n", d, strerror(errno));
+            struct stat st;   /* a file there (not a folder) keeps its mode: chmod would make it group-writable */
+            if (stat(d, &st) || !S_ISDIR(st.st_mode))
+                fprintf(stderr, "android: %s is not a folder, left as it is\n", d);
+            else if (chmod(d, 02775))
+                fprintf(stderr, "android: cannot open %s to other programs (%s)\n", d, strerror(errno));
         }
     }
+    /* ALBW_ANDROID_SHARED_DIRS_END */
     if (chdir(g_base)) { /* relative paths then resolve against / (read-only): logged below */ }
     fprintf(stderr, "android: data folder %s\n", g_base);
     choose_rom();

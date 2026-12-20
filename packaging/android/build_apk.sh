@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 32-bit ARM Android APK (armeabi-v7a) -> build/ALBW-native-armeabi-v7a.apk
+# Android APK: armeabi-v7a by default; ALBW_ANDROID_ABI=arm64-v8a for the experimental ARM64 port.
 #
 #   packaging/android/build_apk.sh            SDL3 for Android (once), the game library, the APK
-#   ALBW_APK_SKIP_LINK=1 ...                   package the existing build/android/libmain.so
+#   ALBW_APK_SKIP_LINK=1 ...                   package the existing ABI-specific libmain.so
 #
 # Needs the Android SDK (ANDROID_HOME, default ~/Android/Sdk) with an NDK, build-tools and a platform,
 # a JDK (javac, keytool), and the decomp objects for Android:
@@ -17,8 +17,19 @@ NDK=${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}
 BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)
 CMAKE=$(ls "$SDK"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -1); CMAKE=${CMAKE:-cmake}
-ABI=armeabi-v7a
+NDK_HOST=linux-x86_64
+[[ $(uname -s) == Darwin ]] && NDK_HOST=darwin-x86_64
+ABI=${ALBW_ANDROID_ABI:-armeabi-v7a}
+ARCH=android
+TRIPLE=armv7a-linux-androideabi24
 OUT=build/android
+if [[ $ABI == arm64-v8a ]]; then
+    ARCH=android-arm64
+    TRIPLE=aarch64-linux-android24
+    OUT=build/arm64
+elif [[ $ABI != armeabi-v7a ]]; then
+    echo "unsupported Android ABI: $ABI" >&2; exit 1
+fi
 APK=build/ALBW-native-$ABI.apk
 if [[ -f VERSION ]]; then
     VERSION=$(tr -d '[:space:]' < VERSION)
@@ -42,16 +53,26 @@ if [[ ! -f $SDLI/lib/libSDL3.so ]]; then
 fi
 
 # ---------------------------------------------------------------- the game library
-[[ "${ALBW_APK_SKIP_LINK:-0}" == 1 ]] || ALBW_ARCH=android tools/link.sh
+[[ "${ALBW_APK_SKIP_LINK:-0}" == 1 ]] || ALBW_ARCH=$ARCH tools/link.sh
+if [[ $ABI == arm64-v8a ]]; then
+    layout=default
+    if [[ ${ALBW_ODIN_LAYOUT:-0} == 1 ]]; then layout=odin; fi
+    if [[ ! -f "$OUT/arm64-layout.txt" || $(cat "$OUT/arm64-layout.txt") != "$layout" ]]; then
+        echo "ARM64 layout mismatch. Relink with the same ALBW_ODIN_LAYOUT setting." >&2
+        exit 1
+    fi
+fi
+boot_flags=()
+if [[ $ABI == arm64-v8a && ${ALBW_ODIN_LAYOUT:-0} == 1 ]]; then boot_flags+=(-DALBW_ODIN_LAYOUT); fi
 # the loader that puts the game at its fixed address (packaging/android/boot.c)
-"$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=armv7a-linux-androideabi24 -O2 -fPIC -shared \
-    -Wl,-soname,libalbwboot.so -Wl,-z,max-page-size=16384 -o $OUT/libalbwboot.so packaging/android/boot.c -ldl -llog
+"$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/clang --target=$TRIPLE -O2 -fPIC -shared \
+    -Wl,-soname,libalbwboot.so -Wl,-z,max-page-size=16384 -o $OUT/libalbwboot.so ${boot_flags[@]+"${boot_flags[@]}"} packaging/android/boot.c -ldl -llog
 
 # ---------------------------------------------------------------- Java: SDL's activity
 J=$OUT/java
 rm -rf $J && mkdir -p $J/classes $J/dex
-javac -nowarn -source 1.8 -target 1.8 -encoding UTF-8 -bootclasspath "$PLATFORM/android.jar" -cp "$PLATFORM/android.jar" \
-    -d $J/classes $(find build/deps/SDL/android-project/app/src/main/java packaging/android/java -name '*.java') 2>&1 | grep -v "^Note:\|^warning: \[options\]\|^1 warning" || true
+javac -nowarn -source 1.8 -target 1.8 -encoding UTF-8 -bootclasspath "$BT/core-lambda-stubs.jar:$PLATFORM/android.jar" -cp "$PLATFORM/android.jar" \
+    -d $J/classes $(find build/deps/SDL/android-project/app/src/main/java packaging/android/java -name '*.java')
 "$BT/d8" --min-api 24 --lib "$PLATFORM/android.jar" --output $J/dex $(find $J/classes -name '*.class')
 
 # ---------------------------------------------------------------- resources, icon, manifest
@@ -59,7 +80,14 @@ R=$OUT/res
 rm -rf $R && cp -r packaging/android/res $R
 for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
     mkdir -p $R/mipmap-${d%%:*}
-    magick -background none -density 384 packaging/appimage/albw-port.svg -resize ${d##*:}x${d##*:} $R/mipmap-${d%%:*}/ic_launcher.png
+    if command -v magick >/dev/null 2>&1; then
+        magick -background none -density 384 packaging/appimage/albw-port.svg -resize ${d##*:}x${d##*:} $R/mipmap-${d%%:*}/ic_launcher.png
+    elif [[ $(uname -s) == Darwin ]]; then
+        sips -s format png packaging/appimage/albw-port.svg --out $R/mipmap-${d%%:*}/ic_launcher.png >/dev/null
+        sips -z ${d##*:} ${d##*:} $R/mipmap-${d%%:*}/ic_launcher.png >/dev/null
+    else
+        echo "ImageMagick (magick) is required to render the app icon" >&2; exit 1
+    fi
 done
 # versionCode from VERSION (0.2.28 -> 228): Android installs an update only over a lower or equal code
 VBASE=${VERSION%%[-+]*}
@@ -88,7 +116,43 @@ bash packaging/copy_licenses.sh $OUT/assets/licenses
 P=$OUT/pkg
 rm -rf $P && mkdir -p $P/lib/$ABI
 cp $OUT/libmain.so $OUT/libalbwboot.so $SDLI/lib/libSDL3.so $P/lib/$ABI/
-"$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug $P/lib/$ABI/libmain.so
+"$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-strip --strip-debug $P/lib/$ABI/libmain.so
+# ALBW_APK_ARM64_CHECK_BEGIN
+# ARM64: the libraries as they go into the APK (tools/tests/apk_arm64_check_test.sh)
+if [[ $ABI == arm64-v8a ]]; then
+    readelf="$NDK"/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-readelf
+    lib=$P/lib/$ABI/libmain.so
+    # boot.c loads libmain.so into the game range of runtime/arm64_layout.h, which stays below ART's boot image
+    base=$(sed -n 's/^#define ALBW_A64_GAME_BASE *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    span=$(sed -n 's/^#define ALBW_A64_GAME_SPAN *\(0x[0-9a-fA-F]*\)u.*/\1/p' native/runtime/arm64_layout.h)
+    start=-1   # no LOAD segment yet (a segment at address 0 is one)
+    end=0
+    while read -r type _ vaddr _ _ memsz _; do
+        if [[ $type == LOAD ]]; then
+            if (( start < 0 || vaddr < start )); then start=$((vaddr)); fi
+            if (( vaddr + memsz > end )); then end=$((vaddr + memsz)); fi
+        fi
+    done < <("$readelf" -lW "$lib")
+    if [[ -z "$base" || -z "$span" ]] || (( start != base || end <= base || end > base + span )); then
+        printf 'libmain.so ends at %#x: it does not fit the game range %s +%s (runtime/arm64_layout.h)\n' \
+            "${end:-0}" "$base" "${span:-?}" >&2
+        exit 1
+    fi
+    printf 'libmain.so: %s..%#x fits the game range (+%s)\n' "$base" "$end" "$span"
+    # built for the layout libalbwboot.so reserves: runtime/arm64_layout.h's ALBW_A64_LAYOUT_ID, which
+    # pmem.c and boot.c put in their .albw_layout sections (the layout marker only says what was asked for)
+    layout_id() { { "$readelf" -p .albw_layout "$1" 2>/dev/null || true; } | sed -n 's/^ *\[ *[0-9a-f]*\] //p'; }
+    main_id=$(layout_id "$lib")
+    boot_id=$(layout_id $P/lib/$ABI/libalbwboot.so)
+    if [[ -z $main_id || $main_id != "$boot_id" ]]; then
+        printf 'ARM64 layout mismatch: libmain.so is built for "%s", libalbwboot.so for "%s".\n' \
+            "${main_id:-no layout}" "${boot_id:-no layout}" >&2
+        echo "Relink libmain.so with the same ALBW_ODIN_LAYOUT setting (not ALBW_APK_SKIP_LINK=1)." >&2
+        exit 1
+    fi
+    printf 'libmain.so, libalbwboot.so: %s\n' "${main_id%% game=*}"
+fi
+# ALBW_APK_ARM64_CHECK_END
 cp $J/dex/classes.dex $P/
 cp $OUT/base.apk $OUT/unsigned.apk
 (cd $P && zip -q -r ../unsigned.apk classes.dex && zip -q -0 -r ../unsigned.apk lib)   # libraries stored: loaded in place
@@ -101,7 +165,9 @@ KS=${ALBW_APK_KEYSTORE:-$HOME/.config/albw-port/android-signing.keystore}
 KSPASS=${ALBW_APK_KS_PASS:-albwdebug}
 if [[ ! -f $KS ]]; then
     mkdir -p "$(dirname "$KS")"
-    if [[ -f $OUT/albw-debug.keystore ]]; then cp $OUT/albw-debug.keystore "$KS"
+    # the older key lived in build/android (the 32-bit build folder) whichever ABI is built now:
+    # both ABIs share the application ID, so they must be signed with that same key
+    if [[ -f build/android/albw-debug.keystore ]]; then cp build/android/albw-debug.keystore "$KS"
     else keytool -genkeypair -keystore "$KS" -storepass "$KSPASS" -keypass "$KSPASS" -alias albw \
         -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ALBW Native" >/dev/null 2>&1; fi
     chmod 600 "$KS"

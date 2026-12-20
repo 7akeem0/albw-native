@@ -87,7 +87,7 @@
 #include "../assets/yaz0.h"
 #include "../assets/sarc.h"
 #include "../assets/bch.h"
-#include "field_areas.h"
+#include "field_scroll.h"
 
 /* ------------------------------------------------------------------ game symbols */
 extern char data_00709DF8[];   /* scene manager (004EECD4): +0x18 s8 course, +0x1C scene, +0x48 s8 pending */
@@ -128,6 +128,7 @@ typedef struct {
     uint32_t block;    /* arena block (game address) holding the heap */
     uint32_t heap, res, model;
     int hidden;
+    int cut;           /* loaded with clip_to_square (slot_cut()): reloaded when that changes */
 } NtSlot;
 static NtSlot g_slot[NT_SLOTS] = {[0 ... NT_SLOTS - 1] = {.area = -1}};
 /* per area: the frame before which a failed load is not tried again */
@@ -147,7 +148,10 @@ int albw_neighbour_draw(uint32_t a) {
         uint32_t res = g_slot[i].res;
         if (g_slot[i].area < 0 || !res) continue;
         uint32_t data = *(uint32_t *)(uintptr_t)(res + R_DATA), n = *(uint32_t *)(uintptr_t)(res + R_BUFSIZE);
-        if (a - data < n) return 1;
+        if (a - data < n) {
+            /* The color match was measured in daylight, not in Lorule. */
+            return albw_view_zoom() <= 1.f && field_areas[g_slot[i].area].course == COURSE_FIELD_LIGHT ? 2 : 1;
+        }
     }
     return 0;
 }
@@ -432,6 +436,10 @@ static void slot_free(NtSlot *s, const char *why) {
 }
 
 /* create area `ai`'s terrain model in slot s; 0 = ok */
+/* At normal zoom preserve the overlap strip, including shoreline and
+ * water triangles which span the seam. Zoomed-out tiles still need clipping. */
+static int slot_cut(void) { return env_int("ALBW_NEIGHBOUR_CUT", albw_view_zoom() > 1.f) != 0; }
+
 static int slot_load(NtSlot *s, int ai) {
     const FieldArea *a = &field_areas[ai];
     double t0 = now_ms();
@@ -441,7 +449,8 @@ static int slot_load(NtSlot *s, int ai) {
         fprintf(stderr, "neighbours: %s: cannot read World/MapActor/%s.bch from the ROM\n", a->archive, a->model);
         return -1;
     }
-    int kept = 0, other = 0, dropped = env_int("ALBW_NEIGHBOUR_CUT", 1) ? clip_to_square(bch, n, a, &kept, &other) : 0;
+    int cut = slot_cut();
+    int kept = 0, other = 0, dropped = cut ? clip_to_square(bch, n, a, &kept, &other) : 0;
     /* the heap: BCH bytes + their relocated tables, the resource and the model objects
      * (measured need about 1.3x the file; 2x + 1 MiB leaves room) */
     uint32_t size = (uint32_t)((n * 2 + 0x100000 + 0xFFFF) & ~0xFFFFu);
@@ -455,6 +464,7 @@ static int slot_load(NtSlot *s, int ai) {
         return -1;
     }
     s->area = ai;
+    s->cut = cut;
     s->block = GPTR_OF(block);
     s->heap = GPTR_OF(heap);
     void *prev = func_0010983C(heap_mgr(), heap);
@@ -526,17 +536,34 @@ static int cand_cmp(const void *x, const void *y) {
     return a < b ? -1 : a > b;
 }
 
+static FieldScroll g_scroll = {-1, -1, 0, 0};
+#ifdef ALBW_ARM64_LAYOUT
+#define FIELD_SCROLL_DEFAULT 1
+#else
+#define FIELD_SCROLL_DEFAULT 0
+#endif
+
 void albw_neighbour_terrain_frame(void) {
     char *sm = GPTR_TO(char, *(uint32_t *)data_00709DF8);
     float zoom = albw_view_zoom();
     const float *pp = albw_debug_player_pos();
     int course = sm ? RF(sm, SM_COURSE, int8_t) : -1;
-    if (env_int("ALBW_NEIGHBOURS", 1) == 0 || zoom <= 1.0f || !sm || !pp ||
+    if (env_int("ALBW_NEIGHBOURS", 1) == 0 || !sm || !pp ||
         (course != COURSE_FIELD_LIGHT && course != COURSE_FIELD_DARK) || RF(sm, SM_PENDING, int8_t) != -1) {
+        field_scroll_reset(&g_scroll);
         free_all(!sm || RF(sm, SM_PENDING, int8_t) != -1 ? "scene change" : "off");
         return;
     }
     int scene = RF(sm, SM_SCENE, int32_t);
+    int prime = -1;
+    if (zoom <= 1.0f && env_int("ALBW_FIELD_SCROLL", FIELD_SCROLL_DEFAULT))
+        prime = field_scroll_update(&g_scroll, course, scene, pp[0], pp[2]);
+    else
+        field_scroll_reset(&g_scroll);
+    if (zoom <= 1.0f && prime < 0 && g_scroll.outgoing < 0) {
+        free_all("away from field edge");
+        return;
+    }
     int max = env_int("ALBW_NEIGHBOUR_MAX", 8);
     if (max > NT_SLOTS) max = NT_SLOTS;
     float reach = (float)env_int("ALBW_NEIGHBOUR_REACH", 16) * zoom;
@@ -549,7 +576,9 @@ void albw_neighbour_terrain_frame(void) {
     int nc = 0;
     for (int i = 0; i < N_AREAS; i++) {
         const FieldArea *a = &field_areas[i];
-        if (a->course != course || a->scene == scene) continue;
+        if (zoom <= 1.0f) {
+            if (i != prime && i != g_scroll.outgoing) continue;
+        } else if (a->course != course || a->scene == scene) continue;
         if (only && *only) {   /* a list: "FieldLight25,FieldLight32" */
             const char *h = strstr(only, a->archive);
             size_t l = strlen(a->archive);
@@ -559,21 +588,22 @@ void albw_neighbour_terrain_frame(void) {
         if (dx >= reach + a->half_x || -dx >= reach + a->half_x || dz >= reach + a->half_z || -dz >= reach + a->half_z)
             continue;
         c[nc].area = i;
-        c[nc++].d = dx * dx + dz * dz;
+        c[nc++].d = i == g_scroll.outgoing ? -1.f : dx * dx + dz * dz;
     }
     qsort(c, nc, sizeof *c, cand_cmp);
     int want[NT_SLOTS], nw = nc < max ? nc : max;
     for (int k = 0; k < nw; k++) want[k] = c[k].area;
 
-    /* drop what is no longer wanted (another course, or out of reach) */
+    /* drop what is no longer wanted (another course, or out of reach), and what was clipped for
+     * the other zoom (an unclipped strip kept into zoom-out overlaps the next area; a clipped one
+     * kept into normal zoom loses its shoreline): the load below brings it back clipped right */
+    int cut = slot_cut();
     for (int i = 0; i < NT_SLOTS; i++) {
         if (g_slot[i].area < 0) continue;
-        int keep = field_areas[g_slot[i].area].course == course && field_areas[g_slot[i].area].scene != scene;
-        if (keep) {
-            keep = 0;
-            for (int k = 0; k < nw; k++) keep |= want[k] == g_slot[i].area;
-        }
+        int keep = 0;
+        for (int k = 0; k < nw; k++) keep |= want[k] == g_slot[i].area;
         if (!keep) slot_free(&g_slot[i], "out of view");
+        else if (g_slot[i].cut != cut) slot_free(&g_slot[i], "zoom changed the clipping");
     }
 
     /* Where the game draws an area itself. With the depth push (default, render/h3d.c), every

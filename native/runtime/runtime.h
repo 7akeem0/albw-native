@@ -29,7 +29,9 @@ int albw_run_on_low_stack(int (*fn)(void *), void *arg, size_t stack_size);
 
 /* save states (savestate.c, ss_ctx.c; native/SAVESTATES.md) */
 #include <stdint.h>
-#if defined(__arm__)
+#if defined(__aarch64__)
+typedef struct { uintptr_t r[22]; } AlbwCtx; /* x19-x30, sp, fpcr, d8-d15 */
+#elif defined(__arm__)
 typedef struct { uintptr_t r[26]; } AlbwCtx;   /* r4-r11, sp, lr, d8-d15 (runtime/ss_ctx.c) */
 #else
 typedef struct { uintptr_t r[8]; } AlbwCtx;   /* callee-saved registers, sp, return address */
@@ -50,9 +52,30 @@ void albw_ss_host_leave(void);
 /* fixed-address memory for persistent save states (pmem.c) */
 enum { PMEM_HEAP, PMEM_DEVICE, PMEM_ARENA, PMEM_STACKS, PMEM_COUNT };
 void pmem_init(void);                       /* first thing in main */
+/* VRAM's fixed address: sdk/gfx.c maps VRAM there when it is free. The 3DS's own 0x1F000000; on ARM64
+ * Android runtime/arm64_layout.h's 0x1E000000, next to the pmem areas in a gap ART leaves an app process
+ * (packaging/android/boot.c reserves it when the app loads). A state saved with VRAM anywhere else is
+ * this-run-only, and every state records its VRAM base, checked on load (savestate.c, PR #152 D3). */
+#include "arm64_layout.h"
+#define ALBW_VRAM_3DS_BASE   0x1F000000u
+#define ALBW_VRAM_ARM64_BASE ALBW_A64_VRAM_BASE
+#define ALBW_VRAM_SIZE       0x00600000u
+static inline uint32_t albw_vram_home_for(int arm64) { return arm64 ? ALBW_VRAM_ARM64_BASE : ALBW_VRAM_3DS_BASE; }
+#ifdef ALBW_ARM64_LAYOUT
+#define ALBW_VRAM_HOME ALBW_VRAM_ARM64_BASE
+#else
+#define ALBW_VRAM_HOME ALBW_VRAM_3DS_BASE
+#endif
+int albw_vram_fixed(void);                  /* sdk/gfx.c: VRAM is at ALBW_VRAM_HOME */
 int pmem_fixed(void);                       /* all areas at their fixed addresses */
 void *pmem_area(int area, size_t *size);    /* reserved (PROT_NONE) area base */
+#ifdef ALBW_ARM64_LAYOUT
+/* bionic's pthread_attr_setstack needs a page-aligned stack base and size; Android pages are up to
+ * 16 KiB (Android 15+ devices booted in 16 KiB mode), so the stack starts on a 16 KiB boundary */
+#define PMEM_SLOT_DATA 0x4000u
+#else
 #define PMEM_SLOT_DATA 0x1000u
+#endif
 int pmem_stack_slots(void);
 void *pmem_stack_slot(int slot, void **lo, void **data);  /* stack top of a thread slot (NULL: none) */
 void *pmem_alloc(size_t n);

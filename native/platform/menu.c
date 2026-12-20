@@ -42,7 +42,7 @@ enum {
     MI_RUMBLE, MI_RUMBLE_SUSTAIN, MI_RUMBLE_LOW_HP, MI_UI_SCALE,
     MI_CVD, MI_VOLUME, MI_AUDIO_DEV, MI_WALK_SPEED, MI_LED,
     MI_BG_PAUSE, MI_BG_MUTE, MI_BG_INPUT,
-    MI_UPD_GET, MI_UPD_LATER, MI_UPD_SKIP,
+    MI_UPD_GET, MI_UPD_LATER, MI_UPD_SKIP, MI_PAD_LAYOUT, MI_TEXTURE_FOLDER,
     MI_FRAME_RATE,
     MI_COUNT
 };
@@ -65,6 +65,11 @@ int plat_text_entry(const char *initial, char *out, size_t n, unsigned max_len);
 static int g_bind_pad;
 static int g_bind_wait = -1;
 static int g_confirm_mi = -1;
+static uint32_t g_confirm_pad;   /* the active controller when g_confirm_mi was armed (0: none) */
+/* F8: "Reset controls to default" as armed: the device, and for a controller its target and scope
+ * (input_pad_reset_arm); confirm resets that, whichever controller is active by then */
+static int g_bind_reset_pad;
+static InputPadReset g_bind_reset;
 static uint64_t g_confirm_armed_ns, g_upd_install_armed_ns, set_armed_ns;
 static int g_hover_row = -1;
 static int g_hover_sec = -1;
@@ -94,6 +99,11 @@ static MENU_NOINLINE void menu_disarm_confirm(void) {
 
 static void menu_arm_confirm(int i) {
     g_confirm_mi = i;
+    g_confirm_pad = input_active_pad(NULL, 0);   /* whose buttons the prompt's legend names */
+    if (i == MI_BIND_RESET) {
+        g_bind_reset_pad = g_bind_pad;
+        input_pad_reset_arm(&g_bind_reset);
+    }
     g_confirm_armed_ns = plat_ticks_ns();
     g_menu_wl_valid = 0;
 }
@@ -143,18 +153,41 @@ static MENU_NOINLINE void menu_frame_rate_set(int fr) {
         menu_set_note("Saved; 120 Hz is off here: %s", pace_sub_reason_name(g_sub_reason));
 }
 
-static MENU_NOINLINE void bind_set(int a, const char *name) {
+/* PR #152 D4: the profile a controller edit changes: the active controller's [gamepad <GUID>] override when
+ * that sets the field (the menu labels such rows "this controller"), else the [gamepad] defaults (inherited
+ * fields; with an override section, "all controllers"). field: an InAction, or IN_EDIT_LAYOUT. *scope: 1 this
+ * controller, 2 all controllers while the active one has its own section, 0 the defaults otherwise. */
+static MENU_NOINLINE InputPadProfile *menu_pad_profile(InputConfig *c, int field, int *scope) {
+    char guid[33];
+    int ov = 0, has = 0;
+    if (!input_active_pad_guid(guid, sizeof guid))
+        for (int k = 0; k < c->n_overrides; k++) has |= !strcasecmp(c->overrides[k].guid, guid);
+    InputPadProfile *p = input_edit_profile(c, guid, field, &ov);
+    if (scope) *scope = ov ? 1 : has ? 2 : 0;
+    return p;
+}
+static const char *menu_scope_suffix(int scope) {
+    return scope == 1 ? " (this controller)" : scope == 2 ? " (all controllers)" : "";
+}
+
+/* reset: back to the default (the defaults' value, or an override's field cleared: it inherits again) */
+static MENU_NOINLINE void bind_set_ex(int a, const char *name, int reset) {
     InputConfig c;
     input_get_config(&c);
-    char *dst = g_bind_pad ? c.pad.bind[a] : c.key[a];
-    snprintf(dst, IN_BIND_LEN, "%s", name);
+    int scope = 0;
+    char *dst = g_bind_pad ? menu_pad_profile(&c, a, &scope)->bind[a] : c.key[a];
+    /* an override's "" inherits: clearing a controller's own binding writes "none" (unbound) */
+    snprintf(dst, IN_BIND_LEN, "%s", scope == 1 && reset ? "" : scope == 1 && !name[0] ? "none" : name);
     if (input_set_config(&c) == 0 && input_save(NULL) == 0) {
-        menu_set_note(name[0] ? "%s = %s (saved)" : "%s cleared (saved)", bind_action_label(a), name);
+        if (reset) menu_set_note("%s reset (saved%s)", bind_action_label(a), menu_scope_suffix(scope));
+        else if (name[0]) menu_set_note("%s = %s (saved%s)", bind_action_label(a), name, menu_scope_suffix(scope));
+        else menu_set_note("%s cleared (saved%s)", bind_action_label(a), menu_scope_suffix(scope));
         ui_osd_toast(bind_action_label(a), name[0] ? name : "Cleared", 1, 1500);
     } else {
         menu_set_note("Cannot save: %s", input_last_error());
     }
 }
+static MENU_NOINLINE void bind_set(int a, const char *name) { bind_set_ex(a, name, 0); }
 
 static MENU_NOINLINE void warp_init(void) {
     if (g_warp_course >= 0) return;
@@ -636,14 +669,16 @@ static MENU_NOINLINE int menu_bind_conflict(int a, char *out, size_t n) {
     if (a < 0 || a >= IN_ACTION_COUNT) return 0;
     InputConfig c;
     input_get_config(&c);
-    const char *cur = g_bind_pad ? c.pad.bind[a] : c.key[a];
+    /* PR #152 D4: the active controller's effective bindings (its own where it sets them, else the inherited
+     * [gamepad] ones), the ones its rows show and edit */
+    const char *cur = g_bind_pad ? menu_pad_profile(&c, a, NULL)->bind[a] : c.key[a];
     if (bind_is_empty(cur)) return 0;
     int hits = 0;
     if (out && n) out[0] = 0;
     for (int b = 0; b < IN_ACTION_COUNT; b++) {
         if (b == a) continue;
         /* Single-screen toggle / menu hotkeys don't conflict across opposing domains unless literally same group, still flag clearly */
-        const char *other = g_bind_pad ? c.pad.bind[b] : c.key[b];
+        const char *other = g_bind_pad ? menu_pad_profile(&c, b, NULL)->bind[b] : c.key[b];
         if (bind_alts_conflict(cur, a, other, b)) {
             if (out && n) {
                 size_t len = strlen(out);
@@ -664,8 +699,10 @@ static MENU_NOINLINE int menu_item_modified(int i, char *def_buf, size_t def_n) 
         InputConfig cur, id;
         input_get_config(&cur);
         input_defaults(&id);
-        const char *sc = g_bind_pad ? cur.pad.bind[a] : cur.key[a];
-        const char *sd = g_bind_pad ? id.pad.bind[a] : id.key[a];
+        /* a controller's own binding (D4): its default is the inherited [gamepad] one, which reset restores */
+        int scope = 0;
+        const char *sc = g_bind_pad ? menu_pad_profile(&cur, a, &scope)->bind[a] : cur.key[a];
+        const char *sd = g_bind_pad ? (scope == 1 ? cur.pad.bind[a] : id.pad.bind[a]) : id.key[a];
         const char *nc = bind_is_empty(sc) ? "" : sc;
         const char *nd = bind_is_empty(sd) ? "" : sd;
         int tog = (cur.toggle >> a) & 1;   /* hold-to-toggle (T / right-stick click) */
@@ -757,7 +794,7 @@ static MENU_NOINLINE int menu_reset_item(int i) {
         input_defaults(&id);
         uint32_t tog = input_toggle_actions();
         if (tog & (1u << a)) input_set_toggle_actions(tog & ~(1u << a));   /* saved by bind_set */
-        bind_set(a, g_bind_pad ? id.pad.bind[a] : id.key[a]);
+        bind_set_ex(a, g_bind_pad ? id.pad.bind[a] : id.key[a], 1);
         return 1;
     }
     switch (i) {
@@ -829,21 +866,34 @@ static MENU_NOINLINE const char *menu_help(int i) {
     case MI_SET_SEL: return "Select a speedrun or practice save-set folder from save-sets/.";
     case MI_SET_LOAD: return "Back up current save files, apply the selected save set, and restart.";
     case MI_LANG:
+#ifdef ALBW_ANDROID   /* no README or ~/.local on a phone: the app's own folder (android.c makes both). The whole
+                       * path first: a portrait phone's detail card shows 2 or 3 lines (menu_help_fit_test) */
+        if (menu_language() == 7)
+            return "Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/portuguese: "
+                   "copy the translation files here, then restart.";
+        if (menu_language() == 8)
+            return "Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/chinese: "
+                   "copy the translation files here, then restart.";
+#else
         if (menu_language() == 7) return "Needs the translation files in the portuguese folder (see README). Restart to apply.";
         if (menu_language() == 8) return "Needs the translation files in the chinese folder (see README). Restart to apply.";
+#endif
         return "Use < and > to choose a language. Restart to apply. Unsaved progress will be lost.";
     case MI_CONTROLS: return "Reload input.cfg from disk after manual edits.";
     case MI_RESET: return "Restart the game cleanly from boot. Unsaved game progress is lost.";
     case MI_QUIT: return "Close the application safely.";
+    case MI_PAD_LAYOUT: return "Nintendo uses A on the right. Xbox uses A below. Labels follows the controller. Custom bindings stay in place.";
     case MI_BIND_DEV: return "Switch between keyboard keys and controller buttons.";
     case MI_RUMBLE: return "Controller vibration intensity preset (Off, Low, Medium, High).";
     case MI_RUMBLE_SUSTAIN: return "Continuous tremor and ambient rumble scaling (0% to 100%).";
     case MI_RUMBLE_LOW_HP: return "Gentle double-heartbeat pulse when Link has low hearts.";
-    case MI_BIND_RESET: return "Restore every binding on the currently selected input device to defaults.";
+    case MI_BIND_RESET: return "Keyboard: restore its default bindings. Controller: clear this controller's own "
+                               "bindings if it has any, else restore the bindings shared by all controllers.";
     case MI_TOUCH: return "On-screen virtual controls for touchscreens. Auto hides when a controller is used.";
     case MI_SCREEN2: return "Display the 3DS bottom screen on a connected external display.";
     case MI_WINDOWS: return "Use separate OS windows per 3DS screen or one joined window (shortcut F5).";
     case MI_FULLSCREEN: return "Toggle fullscreen mode on the primary display (F11 or Alt+Enter).";
+    case MI_TEXTURE_FOLDER: return "Read replacement PNGs from your Azahar texture folder after restarting the game.";
     case MI_RES: return "Internal 3D rendering scale (1x = 400x240 native). Higher values sharpen 3D geometry.";
     case MI_SINGLE: return "Focus on one 3DS screen (F9). Tab / Right-Stick opens the bottom menu.";
     case MI_SS_START: return "Start: opens Items and pauses, Select opens the Pause menu. Tab: Tab or right-stick click opens the bottom menu.";
@@ -909,13 +959,20 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
 
     if (i >= MI_BIND_BASE && i < MI_BIND_BASE + IN_ACTION_COUNT) {
         int a = i - MI_BIND_BASE;
-        snprintf(lbl, ln, "%s", bind_action_label(a));
+        InputConfig c;
+        input_get_config(&c);
+        int scope = 0;
+        const InputPadProfile *prof = g_bind_pad ? menu_pad_profile(&c, a, &scope) : NULL;
+        snprintf(lbl, ln, "%s%s", bind_action_label(a), menu_scope_suffix(scope));
         if (a == g_bind_wait) {
             snprintf(val, vn, g_bind_pad ? "Press button..." : "Press key...");
         } else {
-            InputConfig c;
-            input_get_config(&c);
-            const char *b = g_bind_pad ? c.pad.bind[a] : c.key[a];
+            const char *b = prof ? prof->bind[a] : c.key[a];
+            char resolved[IN_BIND_LEN];
+            if (g_bind_pad && !strcmp(b, "auto")) {
+                uint32_t id = input_active_pad(NULL, 0);
+                if (id && !input_effective_binding(id, (InAction)a, resolved, sizeof resolved)) b = resolved;
+            }
             snprintf(val, vn, "%s%s", bind_is_empty(b) ? "Unbound" : b,
                      (c.toggle >> a) & 1 ? " (toggle)" : "");
         }
@@ -1000,9 +1057,22 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         spec->kind = UI_ROW_CONFIRM;
         spec->armed = (g_confirm_mi == i);
         break;
+    case MI_PAD_LAYOUT: {
+        InputConfig cfg;
+        input_get_config(&cfg);
+        int scope = 0;
+        const InputPadProfile *prof = menu_pad_profile(&cfg, IN_EDIT_LAYOUT, &scope);
+        snprintf(lbl, ln, "Button layout%s", menu_scope_suffix(scope));
+        snprintf(val, vn, "%s", prof->layout == IN_LAYOUT_XBOX ? "Xbox" :
+                 prof->layout == IN_LAYOUT_LABELS ? "Labels" : "Nintendo");
+        spec->kind = UI_ROW_CYCLE;
+        spec->has_stepper = 1;
+        break;
+    }
     case MI_BIND_DEV:
         snprintf(lbl, ln, "Target device");
-        snprintf(val, vn, "%s", g_bind_pad ? "Controller" : "Keyboard");
+        if (!g_bind_pad) snprintf(val, vn, "Keyboard");
+        else if (!input_active_pad(val, vn)) snprintf(val, vn, "No controller");
         spec->kind = UI_ROW_CYCLE;
         spec->has_stepper = 1;
         break;
@@ -1050,7 +1120,10 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         break;
     }
     case MI_BIND_RESET:
-        snprintf(lbl, ln, g_confirm_mi == i ? "Reset device bindings?" : "Reset controls to default");
+        snprintf(lbl, ln, "%s", g_confirm_mi != i ? "Reset controls to default"
+                                : !g_bind_reset_pad ? "Reset keyboard bindings?"
+                                : g_bind_reset.own ? "Reset this controller's bindings?"
+                                : "Reset bindings for all controllers?");
         snprintf(val, vn, "Reset");
         spec->kind = UI_ROW_CONFIRM;
         spec->armed = (g_confirm_mi == i);
@@ -1064,6 +1137,10 @@ static MENU_NOINLINE void menu_describe_row(int i, char *lbl, size_t ln, char *v
         snprintf(lbl, ln, "Fullscreen (F11)");
         snprintf(val, vn, "%s", menu_fullscreen() ? "On" : "Off");
         spec->kind = UI_ROW_TOGGLE;
+        break;
+    case MI_TEXTURE_FOLDER:
+        snprintf(lbl, ln, "Azahar textures");
+        snprintf(val, vn, "Choose folder");
         break;
     case MI_RES:
         snprintf(lbl, ln, "Internal 3D scale");
@@ -1382,7 +1459,11 @@ static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
 #ifndef ALBW_ANDROID
         if (!g_gamescope) ADD(MI_FULLSCREEN);
 #endif
-        ADD(MI_RES); ADD(MI_WIDE); ADD(MI_ZOOM); ADD(MI_ZOOM_PREVIEW); ADD(MI_BRIGHT); ADD(MI_CONTRAST); ADD(MI_CVD);
+        ADD(MI_RES);
+#ifdef ALBW_ANDROID
+        ADD(MI_TEXTURE_FOLDER);
+#endif
+        ADD(MI_WIDE); ADD(MI_ZOOM); ADD(MI_ZOOM_PREVIEW); ADD(MI_BRIGHT); ADD(MI_CONTRAST); ADD(MI_CVD);
         ADD(MI_FILTER); ADD(MI_INTEGER); ADD(MI_VSYNC);
 #ifndef ALBW_ANDROID   /* frame_rate 120: SDL desktop only (no in-between pictures on Android, PR #104 F3) */
         ADD(MI_FRAME_RATE);
@@ -1407,7 +1488,8 @@ static MENU_NOINLINE int menu_collect_section(int sec, int *out, int max_n) {
 #ifndef ALBW_ANDROID
         ADD(MI_AUDIO_DEV);
 #endif
-        ADD(MI_BIND_DEV); ADD(MI_CONTROLS); ADD(MI_RUMBLE); ADD(MI_RUMBLE_SUSTAIN);
+        /* Button layout always listed: toggling Target device must not shift the rows under the cursor */
+        ADD(MI_BIND_DEV); ADD(MI_PAD_LAYOUT); ADD(MI_CONTROLS); ADD(MI_RUMBLE); ADD(MI_RUMBLE_SUSTAIN);
         ADD(MI_RUMBLE_LOW_HP); ADD(MI_LED); ADD(MI_WALK_SPEED); ADD(MI_BIND_RESET);
         for (int a = 0; a < IN_ACTION_COUNT; a++) ADD(MI_BIND_BASE + a);
         break;
@@ -1461,15 +1543,23 @@ static MENU_NOINLINE void menu_exec_confirm(int i) {
     case MI_SET_LOAD: set_armed_ns = plat_ticks_ns(); g_confirm_mi = MI_SET_LOAD; set_load(); break;
     case MI_UPD_INSTALL: g_upd_install_armed_ns = plat_ticks_ns(); g_confirm_mi = MI_UPD_INSTALL; menu_upd_install_press(); break;
     case MI_BIND_RESET: {
+        /* F8: one scope, as armed (D4): this controller's own bindings, or the shared ones, or the keyboard */
         InputConfig c, d;
         input_get_config(&c);
-        input_defaults(&d);
-        for (int a = 0; a < IN_ACTION_COUNT; a++) {
-            if (g_bind_pad) memcpy(c.pad.bind[a], d.pad.bind[a], IN_BIND_LEN);
-            else memcpy(c.key[a], d.key[a], IN_BIND_LEN);
+        int scope = -2;
+        if (g_bind_reset_pad) scope = input_pad_reset_apply(&g_bind_reset, &c);
+        else {
+            input_defaults(&d);
+            memcpy(c.key, d.key, sizeof c.key);
+        }
+        if (scope == -1) {
+            menu_set_note("Controller changed: nothing reset");
+            break;
         }
         if (input_set_config(&c) == 0 && input_save(NULL) == 0) {
-            menu_set_note("Bindings restored to defaults (saved)");
+            menu_set_note("%s (saved)", scope == 1 ? "This controller's bindings reset"
+                                        : scope == 0 ? "Bindings reset for all controllers"
+                                        : "Keyboard bindings restored to defaults");
             ui_osd_toast("Controls", "Defaults restored", 1, 1600);
         } else {
             menu_set_note("Cannot save: %s", input_last_error());
@@ -1527,7 +1617,26 @@ static MENU_NOINLINE void menu_activate(int i, int dir) {
     case MI_UPD_INSTALL:
         menu_upd_install_press();
         break;
+#ifdef ALBW_ANDROID
+    case MI_TEXTURE_FOLDER: {
+        extern int albw_choose_textures(void);
+        if (albw_choose_textures()) menu_set_note("Cannot open the Android folder picker");
+        break;
+    }
+#endif
     case MI_BIND_DEV: g_bind_pad ^= 1; break;
+    case MI_PAD_LAYOUT: {
+        InputConfig cfg;
+        input_get_config(&cfg);
+        static const int layouts[] = { IN_LAYOUT_POSITIONAL, IN_LAYOUT_XBOX, IN_LAYOUT_LABELS };
+        int scope = 0;
+        InputPadProfile *prof = menu_pad_profile(&cfg, IN_EDIT_LAYOUT, &scope);   /* D4 */
+        int pos = prof->layout == IN_LAYOUT_XBOX ? 1 : prof->layout == IN_LAYOUT_LABELS ? 2 : 0;
+        prof->layout = layouts[(pos + (dir < 0 ? 2 : 1)) % 3];
+        if (input_set_config(&cfg) || input_save(NULL)) menu_set_note("Cannot save: %s", input_last_error());
+        else menu_set_note("Layout saved%s. Custom button bindings take priority.", menu_scope_suffix(scope));
+        break;
+    }
     case MI_RUMBLE:
         g_layout_cfg.rumble = (g_layout_cfg.rumble + (dir < 0 ? 3 : 1)) % 4;
         rumble_set_level(g_layout_cfg.rumble);
@@ -1950,6 +2059,10 @@ static MENU_NOINLINE void menu_search_jump(int mi) {
 /* a controller has no keyboard: type the query in the Name Entry overlay */
 static MENU_NOINLINE void menu_search_pad(void) {
     char q[64];
+    /* the search leaves an armed prompt (as menu_search_open does), and before Name Entry, whose events (a
+     * controller's removal too) do not pass menu_event: a prompt armed for a controller unplugged there would
+     * otherwise survive a cancelled search */
+    menu_disarm_confirm();
     int ok = plat_text_entry(g_search_on ? g_search_q : "", q, sizeof q, 24) == 1;
     if (g_quit_req) {   /* a window closed during Name Entry (ne_event ate the event): leave the menu too */
         g_menu_open = 0;
@@ -2017,7 +2130,7 @@ static MENU_NOINLINE int menu_search_event(const SDL_Event *e, const int *items,
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         g_input_hint_kind = 1;
-        switch (e->gbutton.button) {
+        switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
         case SDL_GAMEPAD_BUTTON_SOUTH:
             if (g_menu_sel >= 0 && g_menu_sel < n) menu_search_jump(items[g_menu_sel]);
             return 1;
@@ -2059,6 +2172,10 @@ static MENU_NOINLINE int menu_search_event(const SDL_Event *e, const int *items,
 
 static MENU_NOINLINE void menu_event(const SDL_Event *e) {
 #ifdef ALBW_ANDROID
+    if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_AC_BACK && g_bind_wait >= 0) {
+        g_bind_wait = -1;
+        return;
+    }
     if (vpad_menu_event(e)) { g_input_hint_kind = 2; return; }
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_AC_BACK) {
         if (g_confirm_mi >= 0) { menu_disarm_confirm(); return; }
@@ -2096,6 +2213,16 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
         char nm[48];
         uint32_t id;
         if (input_capture(nm, sizeof nm, &id)) {
+            /* Never let a keyboard event silently become a controller binding. */
+#ifdef ALBW_ANDROID
+            /* Android: a physical button is unambiguous even when the keyboard was selected */
+            if (id) g_bind_pad = 1;
+            else if (g_bind_pad) { menu_set_note("Press a controller button or cancel with Back"); return; }
+#else
+            /* desktop: the target device stays as chosen (a stray stick crossing must not rebind the
+             * controller while a key is wanted); input_check_binding refuses the other device */
+            if (!id && g_bind_pad) { menu_set_note("Press a controller button or cancel with Esc"); return; }
+#endif
             char err[160];
             if (input_check_binding(nm, !g_bind_pad, (InAction)g_bind_wait, err, sizeof err) == 0) {
                 bind_set(g_bind_wait, nm);
@@ -2105,6 +2232,35 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
         return;
     }
 
+    /* An armed prompt's legend names the buttons of the controller that was active when it was armed
+     * (menu_pad_legend); a button of another controller, whose layout may differ, disarms it rather
+     * than confirming or cancelling with that controller's own mapping. */
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && g_confirm_mi >= 0 && e->gbutton.which != g_confirm_pad) {
+        input_handle_event(e);
+        menu_disarm_confirm();
+        return;
+    }
+    /* Controller hot-plug while the menu is open (plat_poll does not run): keep input.c's list current, and
+     * disarm a prompt whose controller went away (F8: a reset armed for it must not fall to another one). */
+    if (e->type == SDL_EVENT_JOYSTICK_ADDED || e->type == SDL_EVENT_GAMEPAD_ADDED ||
+        e->type == SDL_EVENT_GAMEPAD_REMOVED || e->type == SDL_EVENT_GAMEPAD_REMAPPED) {
+        input_handle_event(e);
+        if (e->type == SDL_EVENT_GAMEPAD_REMOVED && g_confirm_mi >= 0 && e->gdevice.which == g_confirm_pad)
+            menu_disarm_confirm();
+        return;
+    }
+    /* Keep the active controller and axis threshold state current during navigation. */
+    uint32_t active_before = input_active_pad(NULL, 0);
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
+        input_handle_event(e);
+    /* A stick or trigger crossing on another controller makes that one active: the prompt's legend and the Target
+     * device row would then describe it while the prompt still belongs to the controller it was armed with, so it
+     * disarms, as for another controller's button above. Only this event's switch counts: drift below the press
+     * threshold changes nothing, and a prompt armed with no controller stays armed when the first one connects and
+     * becomes active (F8 round 2) */
+    if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && g_confirm_mi >= 0 &&
+        input_active_pad_left(g_confirm_pad, active_before, input_active_pad(NULL, 0)))
+        menu_disarm_confirm();
     int items[UI_MAX_VISIBLE_ROWS];
     int n = menu_collect_items(g_menu_cur, items, UI_MAX_VISIBLE_ROWS);
     SDL_Window *mw = menu_window();
@@ -2192,7 +2348,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         g_input_hint_kind = 1;
-        switch (e->gbutton.button) {
+        switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: menu_move(-1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: menu_move(1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: menu_adjust(-1); break;
@@ -2376,6 +2532,36 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
 }
 
 /* ------------------------------------------------------------------ Workspace Rendering */
+/* PR #152 D1: the controller legends name the buttons that really confirm, cancel, reset and do the
+ * alternate action (input_menu_labels: the effective mapping, as the active controller prints them), so a
+ * Nintendo-layout game on an Xbox pad (Android: east confirms) says "B Restart   A Cancel". */
+enum { LEG_MAIN, LEG_COMPACT, LEG_ZOOM, LEG_LANG, LEG_NAME };
+static MENU_NOINLINE const char *menu_pad_legend(char *buf, size_t n, int which) {
+    InputMenuLabels L;
+    input_menu_labels(input_active_pad(NULL, 0), &L);
+    switch (which) {
+    case LEG_COMPACT:
+        snprintf(buf, n, "D-Pad Nav   |   LB/RB Tab   |   %s Act   |   %s/Start/L3 Close", L.confirm, L.cancel);
+        break;
+    case LEG_ZOOM:
+        snprintf(buf, n, "Left/Right Zoom   |   %s Preview In-Game   |   %s Reset 100%%   |   %s Close",
+                 L.alt, L.reset, L.cancel);
+        break;
+    case LEG_LANG:
+        snprintf(buf, n, "Unsaved progress will be lost!   %s Restart   %s Cancel", L.confirm, L.cancel);
+        break;
+    case LEG_NAME:
+        snprintf(buf, n, "Type name / Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, Left/%s del, Start OK",
+                 L.confirm, L.cancel);
+        break;
+    default:
+        snprintf(buf, n, "D-Pad Nav / Adjust   |   LB/RB Sections   |   %s Activate   |   %s Reset Default   |   "
+                 "%s/Start/L3 Close", L.confirm, L.reset, L.cancel);
+        break;
+    }
+    return buf;
+}
+
 static MENU_NOINLINE void menu_draw(int ww, int wh) {
     if (ww <= 0 || wh <= 0) return;
 
@@ -2489,6 +2675,7 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
     ui_round_rect(g_menu_wl.body, 10.0f * dp, UI_COL_SURFACE);
     ui_round_rect_outline(g_menu_wl.body, 10.0f * dp, 1.0f * dp, UI_COL_BORDER);
 
+    const char *reset_clipped = NULL;   /* the armed reset prompt's label, when its row cuts it */
     ui_push_scissor(g_menu_wl.body_clip);
     for (int i = 0; i < n && i < UI_MAX_VISIBLE_ROWS; i++) {
         const UiRowLayout *rl = &g_menu_wl.rows[i];
@@ -2516,6 +2703,8 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
         UiRect lrect = { lx, rl->label.y, uid_maxf(12.0f, rl->label.x + rl->label.w - lx), rl->label.h };
         UiCol lcol = !rl->spec.enabled ? UI_COL_INK_DIM : (conflict ? UI_COL_CRIMSON : (sel ? UI_COL_INK : UI_COL_INK_MUTED));
         ui_text_clipped_left(lrect, 2.0f * dp, body_px, lcol, lbls[i]);
+        if (mi == MI_BIND_RESET && rl->spec.armed && ui_text_width(lbls[i], body_px) > lrect.w - 4.0f * dp)
+            reset_clipped = lbls[i];   /* its scope ("... for all controllers?") would be cut off: the footer says it */
 
         /* Right-hand row controls */
         if (rl->spec.armed) {
@@ -2664,23 +2853,33 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
         UiRect fr = g_menu_wl.footer;
         ui_rect((UiRect){ fr.x, fr.y, fr.w, 1.0f }, UI_COL_BORDER);
         UiRect lr = { fr.x + 4.0f * dp, fr.y + 4.0f * dp, fr.w - 8.0f * dp, fr.h - 4.0f * dp };
+        char padleg[200];
         if (g_confirm_mi == MI_LANG) {
             ui_text_clipped_left(lr, 0.0f, sub_px, UI_COL_GOLD,
-                g_input_hint_kind == 1 ? "Unsaved progress will be lost!   A Restart   B Cancel" :
+                g_input_hint_kind == 1 ? menu_pad_legend(padleg, sizeof padleg, LEG_LANG) :
                                          "Unsaved progress will be lost!   Enter Restart   Esc Cancel");
+        } else if (g_confirm_mi == MI_BIND_RESET && reset_clipped) {
+            /* the whole label, else (a high pixel density or UI scale: F8 round 2) its scope first, smaller if need
+             * be: the scope must not be cut ("Reset bindings f...") */
+            const char *const fit[2] = { reset_clipped, !g_bind_reset_pad ? "Reset (keyboard)?"
+                                                      : g_bind_reset.own ? "Reset (this controller)?"
+                                                      : "Reset (all controllers)?" };
+            float fpx = sub_px;
+            int k = ui_fit_line(fit, 2, sub_px, 12.0f, lr.w, &fpx);
+            ui_text_clipped_left(lr, 0.0f, fpx, UI_COL_GOLD, fit[k]);
         } else if (g_menu_wl.detail_card.w <= 0.0f && g_menu_note_live[0]) {
             ui_text_clipped_left(lr, 0.0f, sub_px, UI_COL_GOLD, g_menu_note_live);
         } else {
             const char *legend =
-                g_input_hint_kind == 1 ? "D-Pad Nav / Adjust   |   LB/RB Sections   |   A Activate   |   X Reset Default   |   B/Start/L3 Close" :
+                g_input_hint_kind == 1 ? menu_pad_legend(padleg, sizeof padleg, LEG_MAIN) :
                 g_input_hint_kind == 2 ? "Tap Section / Item   |   Drag Sliders   |   Swipe List   |   Back Close" :
                                          "Up/Down Select   |   Left/Right Adjust   |   Tab Sections   |   Enter Activate   |   Backspace Reset   |   Esc Close";
             if (g_menu_wl.m.bp == UI_BP_COMPACT) {
-                legend = g_input_hint_kind == 1 ? "D-Pad Nav   |   LB/RB Tab   |   A Act   |   B/Start/L3 Close" :
+                legend = g_input_hint_kind == 1 ? menu_pad_legend(padleg, sizeof padleg, LEG_COMPACT) :
                          g_input_hint_kind == 2 ? "Tap Section / Item   |   Swipe List   |   X Close" :
                                                   "Up/Down   |   Tab   |   Enter Act   |   Esc Close";
             } else if (g_menu_cur == UI_SEC_DISPLAY && (sel_mi == MI_ZOOM || sel_mi == MI_ZOOM_PREVIEW)) {
-                legend = g_input_hint_kind == 1 ? "Left/Right Zoom   |   Y Preview In-Game   |   X Reset 100%   |   B Close" :
+                legend = g_input_hint_kind == 1 ? menu_pad_legend(padleg, sizeof padleg, LEG_ZOOM) :
                                                   "Left/Right Zoom   |   P / Click Preview: Live In-Game   |   Backspace Reset   |   Esc Close";
             }
             ui_text_clipped_left(lr, 0.0f, sub_px, UI_COL_INK_MUTED, legend);
@@ -2693,6 +2892,9 @@ static MENU_NOINLINE void menu_draw(int ww, int wh) {
 
 /* menu_run is inlined into plat_end_frame (a fixed stack frame): its entry / exit work stays out of line */
 static MENU_NOINLINE void menu_run_begin(void) {
+#ifdef ALBW_ANDROID
+    g_bind_pad = input_pad_count() > 0;
+#endif
     g_menu_opened_ns = plat_ticks_ns();
     interp_note_cfg_event(INTERP_CFG_PAUSE);   /* paused: a retained frame is not interpolated across the menu */
 }
@@ -3013,7 +3215,8 @@ static MENU_NOINLINE void ne_event(const SDL_Event *e) {
         return;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        switch (e->gbutton.button) {
+        input_handle_event(e);   /* the active controller, whose buttons LEG_NAME names (as menu_event) */
+        switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: ne_cycle(-1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: ne_cycle(1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: case SDL_GAMEPAD_BUTTON_SOUTH: ne_add('A'); break;
@@ -3092,8 +3295,9 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
     ui_text_centered_y(g_ne_layout.ok_btn, 0, 2.0f, kpx, UI_COL_EMERALD, "OK");
 
     if (g_ne_layout.hint.h > 0.0f) {
+        char padleg[200];
         ui_text_clipped_left(g_ne_layout.hint, 0.0f, uid_maxf(11.0f * dp, 11.0f), UI_COL_INK_DIM,
-                             "Type name / Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/A add, Left/B del, Start OK");
+                             menu_pad_legend(padleg, sizeof padleg, LEG_NAME));
     }
     ui_end();
 }

@@ -102,9 +102,13 @@ EOF
 suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
-              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh; do
+              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh; do
         bash -n "$sh" || return 1
     done
+    # gen_ssmap.py on an lld (ARM64) map: padded rows and absolute object paths keep the save ranges
+    python3 tools/arm64/map_test.py || return 1
+    # build_apk.sh's ARM64 check on the staged libraries: refuses a libmain.so of the other layout (ALBW_ODIN_LAYOUT)
+    bash tools/tests/apk_arm64_check_test.sh || return 1
     # platform.c (and the files it #includes) builds without the renderer (native/assets/build.sh's viewer): every
     # render/interp.c entry point it calls needs a weak default body there (AGENTS.md section 1), not a bare declaration
     local fn missing=0
@@ -523,6 +527,17 @@ suite_render_standalone() {
     local m
     local -a SDL_CFLAGS=()
     for m in "${ARCHES[@]}"; do
+        if [[ "$m" == 64 ]]; then
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror native/render/test/arm64_memory_test.c \
+                -o "$TMP/arm64_memory_test" || return 1
+            "$TMP/arm64_memory_test" || return 1
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror native/runtime/test/field_scroll_test.c \
+                -lm -o "$TMP/field_scroll_test" || return 1
+            "$TMP/field_scroll_test" || return 1
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror native/runtime/test/pmem_slot_test.c \
+                -o "$TMP/pmem_slot_test" || return 1
+            "$TMP/pmem_slot_test" || return 1
+        fi
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
             native/render/spec_key.c native/render/test/spec_key_test.c -lm -o "$TMP/spec_key_test$m" || return 1
         "$TMP/spec_key_test$m" || return 1
@@ -842,6 +857,16 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -DALBW_WINDOWS -I"$TMP" \
             native/platform/test/mkdirs_test.c -o "$TMP/mkdirs_test_win$m" || return 1
         "$TMP/mkdirs_test_win$m" || return 1
+        # Android: the folders a player fills over USB / adb (save sets, texture pack, Portuguese and Chinese
+        # translations) exist from the first start, group-writable (android.c ALBW_ANDROID_SHARED_DIRS block)
+        sed -n '/ALBW_ANDROID_SHARED_DIRS_BEGIN/,/ALBW_ANDROID_SHARED_DIRS_END/p' native/platform/android.c \
+            > "$TMP/android_dirs_block.inc" || return 1
+        grep -q 'static const char \*const shared\[\]' "$TMP/android_dirs_block.inc" ||
+            { echo "android.c: no ALBW_ANDROID_SHARED_DIRS block" >&2; return 1; }
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP" \
+            native/platform/test/android_dirs_test.c -o "$TMP/android_dirs_test$m" || return 1
+        rm -rf "$TMP/android_dirs_$m"; mkdir "$TMP/android_dirs_$m" || return 1
+        "$TMP/android_dirs_test$m" "$TMP/android_dirs_$m" || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1
@@ -849,10 +874,35 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -DRUMBLE_TEST_NO_GAME "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test_nogame$m" || return 1
         "$TMP/rumble_test_nogame$m" || return 1
+        # PR #152 F8: the Esc menu's controller reset goes through input_pad_reset_* (one scope, fixed when armed;
+        # input_test.c test_pad_reset), and an armed prompt disarms when its controller is removed
+        grep -q 'input_pad_reset_arm(&g_bind_reset)' native/platform/menu.c &&
+            grep -q 'input_pad_reset_apply(&g_bind_reset, &c)' native/platform/menu.c &&
+            grep -q 'SDL_EVENT_GAMEPAD_REMOVED && g_confirm_mi >= 0 && e->gdevice.which == g_confirm_pad' native/platform/menu.c ||
+            { echo "menu.c: MI_BIND_RESET must arm / apply input_pad_reset_* and disarm on its controller's removal" >&2; return 1; }
+        # PR #152 F8 review (Astra): a stick / trigger of another controller that makes it the active one disarms
+        # (the legend and Target device would describe it: F1); the search's Name Entry, where a removal does not
+        # reach menu_event, disarms first (F3); an armed reset whose row clips its label shows it in the footer (F2).
+        # Round 2: only an axis event that changed the active controller counts (input_active_pad_left, R2-F2), and the
+        # footer fits the line to its width, the scope first (ui_fit_line, R2-F1): input_test and ui_layout_test cover the two helpers
+        grep -q 'uint32_t active_before = input_active_pad(NULL, 0);' native/platform/menu.c &&
+            grep -q 'input_active_pad_left(g_confirm_pad, active_before, input_active_pad(NULL, 0))' native/platform/menu.c &&
+            awk '/^static MENU_NOINLINE void menu_search_pad\(void\) \{/,/plat_text_entry\(/' native/platform/menu.c |
+                grep -q 'menu_disarm_confirm();' &&
+            grep -q 'g_confirm_mi == MI_BIND_RESET && reset_clipped' native/platform/menu.c &&
+            grep -q 'ui_fit_line(fit, 2, sub_px, 12.0f, lr.w, &fpx)' native/platform/menu.c &&
+            grep -q '"Reset (keyboard)?"' native/platform/menu.c && grep -q '"Reset (this controller)?"' native/platform/menu.c &&
+            grep -q '"Reset (all controllers)?"' native/platform/menu.c ||
+            { echo "menu.c: an armed prompt must disarm on another controller's axis and before the search's Name Entry," \
+                   "and a clipped reset prompt must show its scope in the footer" >&2; return 1; }
         if [[ "${SDL_CFLAGS[0]:-}" != -I"$TMP/sdl_stub" ]]; then
             clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Inative/include -Inative/platform "${SDL_CFLAGS[@]}" \
                 native/platform/qol.c native/platform/test/input_test.c -lm -lpthread -o "$TMP/input_test$m" || return 1
             "$TMP/input_test$m" || return 1
+            # the Android flavour (menu face buttons and legends follow the A/B/X/Y layout, PR #152 D1)
+            clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -DALBW_ANDROID -Inative/include -Inative/platform "${SDL_CFLAGS[@]}" \
+                native/platform/qol.c native/platform/test/input_test.c -lm -lpthread -o "$TMP/input_test_android$m" || return 1
+            "$TMP/input_test_android$m" > /dev/null || return 1
         fi
     done
 }
@@ -1010,6 +1060,15 @@ suite_layout() {
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_layout_test.c \
             -lm -o "$TMP/ui_layout_test$m" || return 1
         "$TMP/ui_layout_test$m" || return 1
+        # PR #152 review round 2 F2: the Android Portuguese / Chinese help line shows its folder in the Esc menu's
+        # detail card on phone screens (the real font advances and wrap: ui_text_wrap)
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \
+            native/platform/ui_layout.c native/platform/test/menu_help_fit_test.c \
+            -lm -o "$TMP/menu_help_fit_test$m" || return 1
+        local -a fit_args=()
+        mapfile -t fit_args < <(python3 native/platform/test/ui_menu_check.py --android-lang-help)
+        [[ ${#fit_args[@]} -eq 4 ]] || { echo "ui_menu_check.py --android-lang-help: ${#fit_args[@]} lines, want 4" >&2; return 1; }
+        "$TMP/menu_help_fit_test$m" "${fit_args[@]}" || return 1
     done
 }
 
@@ -1086,6 +1145,37 @@ suite_runtime_ss_compile() {
         # savestate.c refuses a damaged renderer section before the write-back (GitHub #119)
         awk '/render_pool_check\(pool, pn\)/ { c = NR } /2\. write back/ { w = NR } END { exit !(c && w && c < w) }' \
             native/runtime/savestate.c || { echo "savestate.c: renderer section checks must run before the write-back" >&2; return 1; }
+        # VRAM in save states (PR #152 D3): session-only unless VRAM is at its fixed address, the saved base
+        # checked on load; Android's boot.c reserves the same fixed address gfx.c maps
+        sed -n '/ALBW_SS_VRAM_BEGIN/,/ALBW_SS_VRAM_END/p' native/runtime/savestate.c > "$TMP/ssbuf/ss_vram_block.inc" || return 1
+        grep -q 'ss_vram_base_check' "$TMP/ssbuf/ss_vram_block.inc" || { echo "savestate.c: no ALBW_SS_VRAM block" >&2; return 1; }
+        sed -n '/ALBW_BOOT_VRAM_BEGIN/,/ALBW_BOOT_VRAM_END/p' packaging/android/boot.c > "$TMP/ssbuf/boot_vram_block.inc" || return 1
+        grep -q 'VRAM_SPAN_ARM64' "$TMP/ssbuf/boot_vram_block.inc" || { echo "boot.c: no ALBW_BOOT_VRAM block" >&2; return 1; }
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ss_vram_test.c -o "$TMP/ss_vram_test_$m" || return 1
+        "$TMP/ss_vram_test_$m" || return 1
+        # ss_vram_test checks the block's values; its ARM64 branch must be the one the ARM64 build takes
+        grep -qE '^#define VRAM_BASE VRAM_BASE_ARM64$' "$TMP/ssbuf/boot_vram_block.inc" && grep -qE '^#define VRAM_SPAN VRAM_SPAN_ARM64$' "$TMP/ssbuf/boot_vram_block.inc" \
+            || { echo "boot.c: ARM64 VRAM reservation is not runtime/arm64_layout.h's ALBW_A64_VRAM_BASE / ALBW_A64_VRAM_SIZE" >&2; return 1; }
+        # the ARM64 fixed layout (runtime/arm64_layout.h): clear of ART's regions in an app process, reserved by
+        # boot.c at load and taken over by pmem.c (Pixel 8 Pro playtest, PR #152 D3). The layout uses the heap
+        # spaces' growth-limit clamp, so the app must not ask for largeHeap.
+        if [[ "$m" == 64 ]]; then
+            sed -n '/ALBW_BOOT_RESERVE_BEGIN/,/ALBW_BOOT_RESERVE_END/p' packaging/android/boot.c > "$TMP/ssbuf/boot_reserve_block.inc" || return 1
+            grep -q 'boot_reserve_arm64' "$TMP/ssbuf/boot_reserve_block.inc" || { echo "boot.c: no ALBW_BOOT_RESERVE block" >&2; return 1; }
+            ! grep -q 'largeHeap' packaging/android/AndroidManifest.xml || { echo "AndroidManifest.xml: largeHeap puts ART on runtime/arm64_layout.h's ranges" >&2; return 1; }
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/ssbuf" native/runtime/test/arm64_layout_test.c \
+                -o "$TMP/arm64_layout_test" || return 1
+            "$TMP/arm64_layout_test" || return 1
+            clang -m64 -std=gnu11 -O1 -Wall -Wextra -Werror -DALBW_ODIN_LAYOUT -I"$TMP/ssbuf" native/runtime/test/arm64_layout_test.c \
+                -o "$TMP/arm64_layout_odin" || return 1
+            "$TMP/arm64_layout_odin" || return 1
+        fi
+        # a game thread with no fixed stack slot (os.c): low-memory stack on x86-64 (PR #152 review F2)
+        sed -n '/ALBW_OS_FALLBACK_BEGIN/,/ALBW_OS_FALLBACK_END/p' native/sdk/os.c > "$TMP/ssbuf/os_fallback_block.inc" || return 1
+        grep -q 'os_fallback_thread_create' "$TMP/ssbuf/os_fallback_block.inc" || { echo "os.c: no ALBW_OS_FALLBACK block" >&2; return 1; }
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/os_fallback_test.c native/runtime/lowmem.c -lpthread \
+            -o "$TMP/os_fallback_test_$m" || return 1
+        "$TMP/os_fallback_test_$m" || return 1
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         resolve_sdl_cflags "$m"
@@ -1184,6 +1274,17 @@ suite_decomp_tools() {
 # records) and cached steps (their keys name every script they run), extract_code's ROM key ---
 suite_build_cache() {
     python3 tools/tests/build_cache_test.py 2>&1 | tail -4
+    [[ ${PIPESTATUS[0]} -eq 0 ]]
+}
+
+# --- 5c4. the experimental Android ARM64 build's tools (tools/arm64): layout bridge rebuild rules (content,
+# LLVM release), link.py retry records, the bridge's golden IR when the pinned LLVM is installed ---
+suite_arm64_tools() {
+    python3 tools/tests/arm64_tools_test.py 2>&1 | tail -4
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || return 1
+    # both link paths (tools/link.sh, tools/arm64/link.py) take the forbidden-stub list, the never_blocks
+    # check and the fall-through scan from one source each
+    python3 tools/tests/link_checks_test.py 2>&1 | tail -4
     [[ ${PIPESTATUS[0]} -eq 0 ]]
 }
 
@@ -1360,6 +1461,7 @@ run_suite "snapshot_hygiene (pmf_call_fix, raw PMF in matched C++, V4_NOT_FUNCTI
 run_suite "ghidra_alt (--ghidra-alt export, snapshot fallback #64)" suite_ghidra_alt
 run_suite "decomp_tools (operator new size, gen_data not-functions, matched_abi sret calls)" suite_decomp_tools
 run_suite "build_cache (incremental-build cache invalidation: content keys, headers, flags, tools)" suite_build_cache
+run_suite "arm64_tools (layout bridge rebuild rules, link.py retry records, golden IR, shared link checks)" suite_arm64_tools
 run_suite "ctor_sweep (pc-relative literal-pool loads)" suite_ctor_sweep
 run_suite "indirect_args (indirect_args_scan.py CFG reaching writes, BOOT_LOG 228)" suite_indirect_args
 run_suite "native/core" suite_core

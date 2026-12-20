@@ -127,9 +127,14 @@ Prebuilt Android APKs are not included in v0.3.0–v0.4.1 releases (the last pre
 current APK from source, run `packaging/android/build_apk.sh` after
 `python3 tools/build_decomp.py --snapshot decomp --arch android` (needs the Android SDK and NDK).
 
-On first start, choose your decrypted `.3ds`; it is copied into the app once (about a minute). It is
-a 32-bit app: the phone must still run 32-bit apps (Pixel 6 and older, many other phones;
-GrapheneOS shows a warning, tap OK). On-screen buttons sit below the screens (configurable under
+The default APK requires 32-bit app support. For ARM64-only devices such as the Odin 3 Portal,
+follow the [experimental ARM64 build instructions](tools/arm64/README.md). The ARM64 build
+uses a separate compiler target and produces `build/ALBW-native-arm64-v8a.apk`.
+
+On first start, choose your decrypted `.3ds` (see [You need your own game](#you-need-your-own-game)). It is
+copied into the app once. An APK built from current source takes the European or the American game. The
+v0.2.32 APK takes only the European one: it rejects the American game and deletes the copy it made.
+On-screen buttons sit below the screens (configurable under
 `Esc > Screens > On-screen controls`: On / Auto / Off, plus `Second display` for dual-display
 handhelds such as the AYN Thor); MENU opens the same menu as Esc on PC. In single-screen mode in
 landscape, the SCREEN button under R does what Tab does on PC (see Single-screen mode below), so the
@@ -137,6 +142,12 @@ bottom screen stays in reach without a controller. In-game saves carry over
 between versions; save states do not.
 
 ## Controls & pause menu
+
+In the Android pause menu, open **Controls → Target device**. A connected controller
+is selected automatically. **Button layout** switches between Nintendo (A right),
+Xbox (A below), and Labels (as reported by the controller). The menu follows that
+layout. Select an action and press a physical button to rebind it. Manual bindings
+take priority over layout presets. Android Back cancels a pending rebind.
 
 Keyboard (rebind anything in `Esc > Controls`); controllers work too, with the buttons where they
 are on a 3DS, plus dual-motor rumble (20 cues, strength / sustain / opt-in low-HP heartbeat in
@@ -313,6 +324,17 @@ in the menu. Both work with the European and the American ROM.
 | Portuguese | [JumpManClub Brasil](https://www.jumpmanclubbrasil.com.br/) and Ryuzaki_MrL, v1.0 | `portuguese` | the `luma` folder from the download |
 | Chinese | 3DS汉化吧 & ACG汉化组 ([#165](https://github.com/spacestate1/albw-native/issues/165)) | `chinese` | the `romfs` folder from the zip |
 
+On Android the folders are in the app's data folder:
+`Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/portuguese` (or `chinese`). An APK
+built from current source makes both when it starts. The v0.2.32 APK has neither language. Copy the files
+there from a PC over USB, or with adb, for example:
+
+```sh
+adb push luma /sdcard/Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/portuguese/
+```
+
+On Android 11 and later the phone's own Files app can't open `Android/data`, so use a PC.
+
 Without the files the game starts in English and the log says why. While one of these is on, the `romfs`
 override folder is not used, and save states made with it need the same language to load.
 Replacing these files while the game is running isn't supported: quit first. Save states made after a replacement in
@@ -345,6 +367,12 @@ waits, swap, pacing). While either is on, each area change prints a
 `ALBW_GPU=integrated` keeps the built-in GPU.
 
 ## Texture packs
+
+On Android, open **Menu → Display → Azahar textures → Choose folder**. Select the shared
+Azahar `load/textures` folder, its ALBW title-ID subfolder, or the directory with the
+`tex1_..._mip0.png` files. Grant read access and restart the game. The app reads the
+original files in place and remembers the folder. Select **Use default** to switch back
+on the next launch. If you set `ALBW_TEXTURE_PACK` manually, that path takes precedence.
 
 Replacement textures in the Citra / Azahar format work, for example
 [Henriko Magnifico's 4K pack](https://www.henrikomagnifico.com/zelda-a-link-between-worlds-4k). Put

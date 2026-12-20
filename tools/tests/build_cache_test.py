@@ -633,6 +633,98 @@ class DecompJobs(unittest.TestCase):
         self.assertRebuilt(calls)
 
 
+
+@unittest.skipUnless(HAVE_TOOLS and shutil.which("llc"), "clang / LLVM tools / llc not on PATH")
+class Arm64DecompJobs(unittest.TestCase):
+    """--arch android-arm64: build_one compiles through run_compile (clang -> layout_bridge -> llc).
+    The bridge here is a stand-in that copies the IR (the i686 IR then goes through the real llc), so
+    the JobCache rules for the bridge's inputs run without LLVM development headers. (DecompJobs' tree
+    and helpers, not its tests.)"""
+    ADDR, PATH = DecompJobs.ADDR, DecompJobs.PATH
+    build, edit = DecompJobs.build, DecompJobs.edit
+
+    def setUp(self):
+        DecompJobs.setUp(self)
+        t = self.tmp.name
+        self.saved_arm64 = tuple(getattr(bd, n, None) for n in ("ARM64_BRIDGE", "ARM64_KEY_FILES", "ARM64_LLC"))
+        self.bridge = os.path.join(t, "arm64-tools", "layout_bridge")
+        write(self.bridge, '#!/bin/sh\ncp "$1" "$2"\n', self.old)
+        os.chmod(self.bridge, 0o755)
+        self.bridge_src = os.path.join(t, "arm64", "layout_bridge.cpp")
+        self.fixes = os.path.join(t, "arm64", "source_fixes.py")
+        write(self.bridge_src, "// bridge v1\n", self.old)
+        write(self.fixes, "# fixes v1\n", self.old)
+        bd.ARM64_BRIDGE = self.bridge
+        bd.ARM64_KEY_FILES = (self.bridge_src, self.fixes)
+        bd.ARM64_LLC = shutil.which("llc") or "llc"
+        os.environ.pop("ALBW_ARM64_FORCE_REBUILD", None)
+
+    def tearDown(self):
+        bd.ARM64_BRIDGE, bd.ARM64_KEY_FILES, bd.ARM64_LLC = self.saved_arm64
+        DecompJobs.tearDown(self)
+
+    def assertRebuilt(self, calls):
+        self.assertIn("clang", calls, "the object was not rebuilt")
+        self.assertIn("layout_bridge", calls, "the object was not rebuilt through the bridge")
+
+    def test_bridge_used(self):
+        r, calls = self.build()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(calls[:3], ["clang", "layout_bridge", "llc"], calls)
+
+    def test_bridge_source_changed(self):
+        """a layout_bridge.cpp fix makes other code: every object it made is stale"""
+        self.build()
+        self.edit(self.bridge_src, "// bridge v2\n")
+        _, calls = self.build()
+        self.assertRebuilt(calls)
+
+    def test_bridge_binary_changed(self):
+        """another bridge executable (rebuilt by another LLVM, by hand)"""
+        self.build()
+        self.edit(self.bridge, '#!/bin/sh\n# rebuilt\ncp "$1" "$2"\n')
+        _, calls = self.build()
+        self.assertRebuilt(calls)
+
+    def test_source_fixes_changed(self):
+        self.build()
+        self.edit(self.fixes, "# fixes v2\n")
+        _, calls = self.build()
+        self.assertRebuilt(calls)
+
+    def test_llc_changed(self):
+        """another llc (its --version): the backend that made the object"""
+        self.build()
+        real = shutil.which("llc")
+        other = os.path.join(self.tmp.name, "other-llvm", "llc")
+        write(other, '#!/bin/sh\nif [ "$1" = --version ]; then echo "LLVM version 99.0.0"; exit 0; fi\n'
+                     'exec %s "$@"\n' % real)
+        os.chmod(other, 0o755)
+        bd.ARM64_LLC = other
+        _, calls = self.build()
+        self.assertRebuilt(calls)
+
+    def test_force_rebuild_skips_the_cache(self):
+        """ALBW_ARM64_FORCE_REBUILD=1 rebuilds every object, also those the JobCache would reuse"""
+        self.build()
+        os.environ["ALBW_ARM64_FORCE_REBUILD"] = "1"
+        _, calls = self.build()
+        self.assertRebuilt(calls)
+
+    def test_unchanged_reuses(self):
+        self.build()
+        _, calls = self.build()
+        self.assertEqual(calls, [])
+
+    def test_other_arches_keep_their_key(self):
+        """the bridge's inputs are no input of an x86 / armv7 object: editing them keeps those keys"""
+        bd.ARM64_BRIDGE = None
+        k1 = bd.JobCache(bd.OUT).tools
+        self.edit(self.bridge_src, "// bridge v3\n")
+        self.edit(self.fixes, "# fixes v3\n")
+        self.assertEqual(bd.JobCache(bd.OUT).tools, k1)
+
+
 class NmListing(unittest.TestCase):
     """build_decomp.nm() and gen_stubs' batched listing give what the per-object runs gave."""
 
@@ -1691,6 +1783,102 @@ class ExtractCode(unittest.TestCase):
             self.assertFalse(extract_code.up_to_date(self.out, key))
         finally:
             extract_code.EU_SHA1 = real
+
+
+class Arm64JobKey(unittest.TestCase):
+    """--arch android-arm64: the JobCache key covers the NDK (its sysroot headers are outside the
+    include scan), so an NDK replaced at the same path rebuilds (PR #152 review F4)"""
+
+    def test_ndk_revision_in_key(self):
+        saved = (bd.ARM64_BRIDGE, bd.NDK)
+        with tempfile.TemporaryDirectory() as t:
+            try:
+                bd.ARM64_BRIDGE = os.path.join(t, "bridge")
+                write(bd.ARM64_BRIDGE, "bridge\n")
+                bd.NDK = os.path.join(t, "ndk")
+                keys = []
+                for rev in ("30.0.14904198", "30.0.14904199"):
+                    write(os.path.join(bd.NDK, "source.properties"), "Pkg.Revision = %s\n" % rev)
+                    keys.append(bd.JobCache(os.path.join(t, "out")).tools)
+                self.assertNotEqual(keys[0], keys[1])
+            finally:
+                bd.ARM64_BRIDGE, bd.NDK = saved
+
+
+class Arm64SourceFixStaging(unittest.TestCase):
+    """--arch android-arm64: tools/arm64/source_fixes.py rewrites the staged copy of a snapshot text in
+    place, so the copy is newer than the snapshot and the timestamp rule never stages it again. A
+    changed (or removed) rewrite must still start from the snapshot's text, not from the old rewrite."""
+    CALL = "(**(code **)(*unaff_r7 + 0xc))(unaff_r7);"
+
+    def setUp(self):
+        import arm64.source_fixes as sf
+        self.sf_path = sf.__file__
+        with open(self.sf_path, encoding="utf-8") as fh:
+            self.sf_text = fh.read()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.snap = os.path.join(self.tmp.name, "snap", "src")
+        self.out = os.path.join(self.tmp.name, "out")
+        old = time.time_ns() - 100 * 10**9
+        self.name = os.path.join("ghidra_fallback", "x", "func_003F9538.c")
+        write(os.path.join(self.snap, self.name), "\n".join([self.CALL] * 8) + "\n", old)
+        write(os.path.join(self.snap, "other.c"), "int other;\n", old)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fixer(self, text):
+        """a source_fixes module built from text, and the stamp the build would key it by"""
+        ns = {"__name__": "source_fixes_variant", "__file__": self.sf_path}
+        exec(compile(text, self.sf_path, "exec"), ns)
+        return ns["fix_source"], __import__("hashlib").sha256(text.encode()).hexdigest()
+
+    def build(self, text):
+        """stage the snapshot, then rewrite the staged copies as _build_one does; the staged text"""
+        fix, stamp = self.fixer(text)
+        bd.stage_snapshot_sources(self.snap, self.out, fixes_stamp=stamp)
+        for name in (self.name, "other.c"):
+            fix(os.path.join(self.out, name))
+        with open(os.path.join(self.out, self.name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def clean_build(self, text):
+        shutil.rmtree(self.out, ignore_errors=True)
+        return self.build(text)
+
+    def test_changed_fix_restages(self):
+        self.build(self.sf_text)
+        changed = self.sf_text.replace("'*(int *)(param_1 + 0x18)'", "'*(int *)(param_1 + 0x1c)'")
+        self.assertNotEqual(changed, self.sf_text, "the test's edit no longer applies to source_fixes.py")
+        got = self.build(changed)
+        self.assertIn("param_1 + 0x1c", got)
+        self.assertEqual(got, self.clean_build(changed))
+
+    def test_removed_fix_restages(self):
+        self.build(self.sf_text)
+        removed = self.sf_text.replace("if path.name == 'func_003F9538.c':", "if False:")
+        self.assertNotEqual(removed, self.sf_text, "the test's edit no longer applies to source_fixes.py")
+        got = self.build(removed)
+        self.assertEqual(got, "\n".join([self.CALL] * 8) + "\n")
+        self.assertEqual(got, self.clean_build(removed))
+
+    def test_same_fix_keeps_the_staged_copy(self):
+        """the same rewrite: nothing is staged again, the timestamps stay (no rebuild)"""
+        self.build(self.sf_text)
+        before = {n: mtime(os.path.join(self.out, n)) for n in (self.name, "other.c")}
+        fix, stamp = self.fixer(self.sf_text)
+        self.assertEqual(bd.stage_snapshot_sources(self.snap, self.out, fixes_stamp=stamp), 0)
+        for n in (self.name, "other.c"):
+            fix(os.path.join(self.out, n))
+        self.assertEqual(before, {n: mtime(os.path.join(self.out, n)) for n in (self.name, "other.c")})
+
+    def test_force_restages(self):
+        """ALBW_ARM64_FORCE_REBUILD=1 starts from the snapshot's texts too"""
+        self.build(self.sf_text)
+        _, stamp = self.fixer(self.sf_text)
+        self.assertEqual(bd.stage_snapshot_sources(self.snap, self.out, fixes_stamp=stamp, force=True), 1)
+        with open(os.path.join(self.out, self.name), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "\n".join([self.CALL] * 8) + "\n")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@
 #include <ucontext.h>
 #include <link.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include "runtime.h"
 
@@ -47,6 +49,8 @@ static void on_prof(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = ctx;
 #if defined(__x86_64__)
     uintptr_t pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
 #elif defined(__arm__)
     uintptr_t pc = (uintptr_t)uc->uc_mcontext.arm_pc;
 #else
@@ -61,7 +65,12 @@ static void on_prof(int sig, siginfo_t *si, void *ctx) {
  * the program headers are used instead) */
 static int find_text(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size; (void)data;
-    if (info->dlpi_name && info->dlpi_name[0]) return 0;   /* the main program comes first, unnamed */
+#ifdef ALBW_ANDROID
+    const char *name = info->dlpi_name ? strrchr(info->dlpi_name, '/') : NULL;
+    if (!name || strcmp(name + 1, "libmain.so")) return 0;
+#else
+    if (info->dlpi_name && info->dlpi_name[0]) return 0;
+#endif   /* the main program comes first, unnamed */
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X)) {
@@ -72,8 +81,7 @@ static int find_text(struct dl_phdr_info *info, size_t size, void *data) {
     return 1;
 }
 
-static void prof_dump(void) {
-    if (!g_path) return;
+static void prof_dump_locked(void) {
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_path);
     FILE *f = fopen(tmp, "w");
@@ -112,6 +120,23 @@ static void prof_dump(void) {
     rename(tmp, g_path);
 }
 
+/* one writer at a time: the 600-frame dump (game thread), ALBW_PROFILE_DUMP_SECONDS's timer thread
+ * and the exit handler all write <path>.tmp and rename it */
+static void prof_dump(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (!g_path) return;
+    pthread_mutex_lock(&mu);
+    prof_dump_locked();
+    pthread_mutex_unlock(&mu);
+}
+
+static void *timed_profile_dump(void *arg) {
+    unsigned seconds = (unsigned)(uintptr_t)arg;
+    sleep(seconds);
+    prof_dump();
+    return NULL;
+}
+
 void prof_init(void) {
     const char *p = getenv("ALBW_PROFILE");
     if (!p || !*p) return;
@@ -143,6 +168,12 @@ void prof_init(void) {
     struct itimerval it = {{0, us}, {0, us}};
     setitimer(ITIMER_PROF, &it, NULL);
     atexit(prof_dump);
+    const char *dump_seconds = getenv("ALBW_PROFILE_DUMP_SECONDS");
+    if (dump_seconds && atoi(dump_seconds) > 0) {
+        pthread_t dumper;
+        if (!pthread_create(&dumper, NULL, timed_profile_dump, (void *)(uintptr_t)atoi(dump_seconds)))
+            pthread_detach(dumper);
+    }
     fprintf(stderr, "profile: sampling every %ld us of CPU time -> %s\n", us, p);
 }
 

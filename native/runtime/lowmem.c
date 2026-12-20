@@ -22,14 +22,31 @@
 #endif
 
 void *albw_low_map(size_t size, int prot, int extra_flags) {
+#if defined(ALBW_ARM64_LAYOUT)
+    /* AArch64 has no MAP_32BIT. Try non-destructive low-address mappings and
+     * reject the kernel's high-address fallback before game pointers can truncate. */
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    void *p = MAP_FAILED;
+    size = (size + 0xffffu) & ~(size_t)0xffffu;
+    for (uintptr_t at = 0x10000000u; size && at + size <= 0x80000000u; at += 0x1000000u) {
+        void *candidate = mmap((void *)at, size, prot,
+                              MAP_PRIVATE | MAP_ANONYMOUS | extra_flags, -1, 0);
+        if (candidate == MAP_FAILED) continue;
+        if (candidate == (void *)at) { p = candidate; break; }
+        munmap(candidate, size);
+    }
+    pthread_mutex_unlock(&lock);
+#else
     void *p = mmap(NULL, size, prot, MAP_PRIVATE | MAP_ANONYMOUS | LOW_FLAGS | extra_flags, -1, 0);
+#endif
     if (p == MAP_FAILED) return NULL;
     albw_check_low(p, "albw_low_map");
     return p;
 }
 
 void albw_check_low(const void *p, const char *what) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(ALBW_ARM64_LAYOUT)
     if ((uintptr_t)p >= 0x80000000u)
         runtime_fatal("%s: address %p is not below 2 GiB (low-4GB mode, native/64BIT.md)", what, p);
 #else
@@ -41,15 +58,15 @@ void albw_check_low(const void *p, const char *what) {
  * user-provided stack) is low memory. On i386: an ordinary thread with `stack_size`. */
 int albw_thread_create_low(pthread_t *out, const pthread_attr_t *attr_in, void *(*fn)(void *), void *arg,
                            size_t stack_size) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(ALBW_ARM64_LAYOUT)
     pthread_attr_t attr;
     if (attr_in) attr = *attr_in; else pthread_attr_init(&attr);
     size_t guard = 0x10000;
     uint8_t *m = albw_low_map(stack_size + guard, PROT_READ | PROT_WRITE, MAP_NORESERVE);
     if (!m) return ENOMEM;
     mprotect(m, guard, PROT_NONE);  /* stack overflow guard below the stack */
-    pthread_attr_setstack(&attr, m + guard, stack_size);
-    int r = pthread_create(out, &attr, fn, arg);
+    int r = pthread_attr_setstack(&attr, m + guard, stack_size);   /* EINVAL: not page-aligned */
+    if (!r) r = pthread_create(out, &attr, fn, arg);
     if (!attr_in) pthread_attr_destroy(&attr);
     if (r) munmap(m, stack_size + guard);
     return r;  /* the stack of a detached thread stays mapped after it exits (few threads) */
@@ -78,7 +95,8 @@ int albw_run_on_low_stack(int (*fn)(void *), void *arg, size_t stack_size) {
     struct LowRun r = {fn, arg, 0};
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstack(&attr, lo, (size_t)(top - (uint8_t *)lo));
+    if (pthread_attr_setstack(&attr, lo, (size_t)(top - (uint8_t *)lo)))   /* bionic: page-aligned only */
+        runtime_fatal("main stack: fixed stack slot %p is not page-aligned", lo);
     pthread_t t;
     if (pthread_create(&t, &attr, low_thread, &r)) runtime_fatal("main stack: thread not created");
     pthread_attr_destroy(&attr);
