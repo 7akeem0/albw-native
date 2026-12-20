@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | DRAFT rev 1 (2026-12-18). Not reviewed. Recommendation (section 11): build it as its own PR **after** #152 merges, not as a #152 blocker. Decisions D1-D6 are open (section 10) |
+| Status | DRAFT rev 1 (2026-12-18). Not reviewed. Recommendation (section 11): build it as its own PR **after** #152 merges, not as a #152 blocker. Decisions D1-D6 are open (section 10). #152 merged on 2026-12-19 (`090ecbd5`); this import is **not implemented** |
 | Base | `pr152-own` @ `ccc12b90` (#152 + `origin/master` @ `d29988a7`, so #176 and #177 are in) |
 | Related | [SPEC-texture-pack-manager.md](SPEC-texture-pack-manager.md) (atomic install, staging, disk-space rules), PR #152 (Android ARM64), #169 / #176 (translation packs and their hardening), #165 (the Chinese pack), README "Language" and "Texture packs", [AGENTS.md](../../AGENTS.md) |
 | Decision owner | Sean |

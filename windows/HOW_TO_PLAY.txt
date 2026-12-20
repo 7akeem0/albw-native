@@ -24,9 +24,11 @@ file there (and delete rom_path if it names the European one).
 3. Double-click ALBW.exe. If no .3ds file is found there, it asks for one the first time; the
    choice is remembered (in %USERPROFILE%\.config\albw-port\rom_path - delete that file to choose again).
 
-Saves, save states and settings live in %USERPROFILE%\.local\share\albw-port\
-(save states: states\ for the European ROM, states-usa\ for the American one).
-The game's log is albw.log, next to ALBW.exe - attach it when reporting a problem.
+Saves and save states live in %USERPROFILE%\.local\share\albw-port\ (saves: save\, with
+automatic copies in save\backup\; save states: states\ for the European ROM, states-usa\ for the
+American one). Settings live in %USERPROFILE%\.config\albw-port\ (layout.cfg, input.cfg).
+The game's log is albw.log, next to ALBW.exe (or in %USERPROFILE%\.local\share\albw-port\ if
+this folder cannot be written) - attach it when reporting a problem.
 
 Controls: keyboard or any controller (Xbox, PlayStation, Switch Pro ...).
 Esc opens the menu (controls, screen layout, save states, reset).
@@ -66,3 +68,24 @@ Trouble starting?
     an error, the log is already on the clipboard. The file is albw.log (see above).
   - If the window shows "Not Responding" and stays black: wait 2 minutes, then send albw.log. It lists
     what every part of the game was doing ("albw: watchdog" lines).
+
+Uninstalling: nothing is installed. BEFORE deleting anything, copy what you want to keep to a place
+outside this folder, because deleting this folder deletes everything in it:
+  - albw-data (if you made one: portable mode keeps your saves, their automatic backups, save
+    states and settings in it);
+  - your .3ds / .cci game file if it is next to ALBW.exe or in roms;
+  - anything else of yours you put here (texture-pack, other files).
+Then delete this folder (with albw.log, bug-reports and any backup-... folders from updates) and,
+if you no longer want them:
+  %USERPROFILE%\.local\share\albw-port\   saves, save states, screenshots, save sets, texture pack,
+                                           translation folders (portuguese, chinese), romfs overrides;
+                                           albw.log, albw.log.1 and bug-reports if this folder
+                                           could not be written
+  %USERPROFILE%\.local\state\albw-port\   bug-reports and logs, only after starting with --console
+                                           (or ALBW_CONSOLE=1)
+  %USERPROFILE%\.config\albw-port\        settings, the remembered game file (rom_path), compiled
+                                           shaders (programs.cache, programs.bin), update.cache
+Deleting the save folder deletes your saves for good: copy it somewhere first if you may play again.
+The game never changes or deletes your .3ds file (but deleting this folder deletes one kept in it).
+With an albw-data folder next to ALBW.exe (portable mode), the first two folders are inside it
+instead, except rom_path.

@@ -20,6 +20,7 @@ checked by hand, using the checklist in section 5.
 | Other screen (single-screen: title, a bottom screen shown by hand) | Tab | R3 | SCREEN button (landscape) |
 | Bottom screen itself | mouse on it | game cursor (bottom menu) | finger on it (stylus) |
 | Items menu (single-screen, Esc menu > Screens > Open Items with: Start, the default; only in the field, where the game's own Items page can open: not at the title, in cutscenes or dialogue, with the item strip open or a finger on the bottom screen) | Return (Start); Start or B closes it | Start; Start or B closes it | START; START or B closes it |
+| Map and Gear pages (single-screen, from the Items menu: L / R turn Items, Map, Gear and round again; PR #173) | Q / W (L / R) | L / R | L / R |
 | Game's Pause menu | Return (Start); single-screen with Open Items with: Start: Select | Start; single-screen with Open Items with: Start: Back/View (Select) | START; single-screen with Open Items with: Start: SELECT |
 | Select | Right Shift, Backspace | Back/View | SELECT (single-screen with Open Items with: Start, Select acts as the game's Start: the field does not use Select; while the Items menu is open, Select does nothing) |
 | Item strip (single-screen quick items) | E / R (ZL / ZR) | ZL / ZR | none (the 3DS has no ZL/ZR; touch uses the bottom screen) |

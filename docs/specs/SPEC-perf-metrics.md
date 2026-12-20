@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | APPROVED rev 4 (2026-12-12): rev 3 plus Sean's decisions D1-D12 (section 8, all taken). Phase 1a implemented on `feat/perf-metrics`; the text below matches that code, and section 10 lists where the implementation departs from rev 4 as first written; 1b, 2, 3, 4 not started |
+| Status | APPROVED rev 4 (2026-12-12): rev 3 plus the project owner's decisions D1-D12 (section 8, all taken). Phase 1a implemented on `feat/perf-metrics` and merged in PR #114 (`7779887f`, shipped in v0.6.1); the text below matches that code, and section 10 lists where the implementation departs from rev 4 as first written; 1b, 2, 3, 4 not started |
 | Base | `master` @ `948cf0dc` (branch `feat/perf-metrics`) |
 | Related | `ALBW_FRAME_MS` / `ALBW_PACE_TRACE` / Show FPS (`native/platform/platform.c`), `ALBW_FRAME_TRACE` (`native/sdk/gfx.c`), `ALBW_PROFILE` (`native/runtime/prof.c`, `tools/prof_report.py`), `ALBW_RECORD` / `ALBW_REPLAY` (`native/platform/qol_plat.c`), `ALBW_ROUTE` (`platform.c:2466`), [SPEC-frame-interpolation.md](SPEC-frame-interpolation.md), [AGENTS.md](../../AGENTS.md) sections 1, 2, 3, 5, 6, 7, 8 |
 | Decision owner | Sean |

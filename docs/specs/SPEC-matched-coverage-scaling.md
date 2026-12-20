@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | DRAFT rev 5 (2026-12-09): audited against `c2ec2a95`; review waves 1 (GPT 6.2 Sol), 2 (Gemini 4 Neon) and 3 (Fable 5.2) adjudicated; decisions D1-D5 taken, **D6 open** (Section 6) |
+| Status | DRAFT rev 5 (2026-12-09): audited against `c2ec2a95`; review waves 1 (GPT 6.2 Sol), 2 (Gemini 4 Neon) and 3 (Fable 5.2) adjudicated; decisions D1-D5 taken, **D6 open** (Section 6). Update 2026-12-19: the D5 branch merged as PR #93 (`2939443d`): F1-F3, F5 and F6 (3.4) fixed, and F4's own-live-in and dropped-parameter checks added (`matched_abi.py` still reads `livein2.json`); the rest of this text is as audited at `c2ec2a95` |
 | Base | `master` @ `c2ec2a95` (PR #90 merged: gated snapshot refresh to upstream `10a229df`) |
 | Upstream reference | [7akeem0/albw-decomp-ai](https://github.com/7akeem0/albw-decomp-ai) @ `10a229df` (2026-11-29) |
-| Related | PR #78 (`00513400` primary symbol), PR #87 (`003AB344` stack arg, `ctor_sweep`), PR #88 (`ss_convert` #79, `pmf_call_fix` gate, `--ghidra-alt` #64), PR #89 (`tanf` #69, `00339B54` `sret`), PR #90 (Phase 4 refresh), bugfix branch `fix/matched-abi-livein-00521060` (D5, in progress) |
+| Related | PR #78 (`00513400` primary symbol), PR #87 (`003AB344` stack arg, `ctor_sweep`), PR #88 (`ss_convert` #79, `pmf_call_fix` gate, `--ghidra-alt` #64), PR #89 (`tanf` #69, `00339B54` `sret`), PR #90 (Phase 4 refresh), PR #93 (D5 fix, branch `fix/matched-abi-livein-00521060`, merged) |
 | Decision owner | Sean |
 
 All paths are relative to the repository root; links are written relative to this file. Line numbers
@@ -81,7 +81,7 @@ Non-goals: coverage targets; importing upstream `hack` or `asm_semantic` matches
 3. **All decomp exports are weak** (`build_one()`, lines 987-1022), Ghidra objects too, so between two decomp objects **link order** decides; `tools/link.sh` later adds aliases, native overrides, `returns_this` thunks and `boolret` adapters. A symbol list cannot show which body binds.
 4. **Private `.bss`/`.rodata` instead of `data_<ADDR>`:** `005582E8` (plus `003E2134`, `005B9CBC`). `build_one()` localizes every defined data symbol `canon_ref()` does not map (lines 975-986), including C++ `_ZTV`/`_ZTI`/`_ZTS`/`_ZGV` and class statics.
 5. **`canon_ref()` (lines 740-756)** decides data vs code by address range; naive extension to `_ZN...`, `_ZTV..._<ADDR>` or `ct<ADDR>`/`dt<ADDR>` can bind a type-tag address. A game vtable pointer is the `_ZTV` symbol **+ 8** (the address point).
-6. **Address-map conflicts:** `133` of the `309` EU addresses in [native/extra_functions.json](../../native/extra_functions.json) are already starts in [decomp/eu_usa_map.json](../../decomp/eu_usa_map.json) (`128` naming a different USA function) *(verified)*; `gen_data.load_fn_of()` lets the extra file win. Which side is right is unknown per entry.
+6. **Address-map conflicts (resolved in PR #93):** at `c2ec2a95`, `133` of the `309` EU addresses in [native/extra_functions.json](../../native/extra_functions.json) were already starts in [decomp/eu_usa_map.json](../../decomp/eu_usa_map.json) (`128` naming a different USA function), and `gen_data.load_fn_of()` let the extra file win. PR #93 (`2939443d`) removed those 133 entries, and `gen_data.load_fn_of()`, `build_decomp.py` and `returns_this.py` now keep the map's name on a collision (`setdefault`). The file now has `176` entries, none of them a map start *(verified at `090ecbd5`)*; `ExtraFunctionsNoMapCollision` in [tools/tests/decomp_tools_test.py](../../tools/tests/decomp_tools_test.py) (host suite `decomp_tools`) fails on a new collision, a duplicate EU start, or an extra USA name that is also a map name.
 
 ### 3.3 Platform and compatibility
 
@@ -99,7 +99,7 @@ Windows playtest of PR #90 crashed (`0xc0000005` in `_Z8f_521064P8S_521064+0x4`,
 | F3 | [livein.py](../../native/robust/tools/livein.py) trusts Capstone `regs_access()`, which drops the memory base register when it equals the destination. *(verified: Capstone 5.0.1 gives `ldr r0, [r0, #0x39c]` reads `[]`, writes `['r0']`; `livein3.json` records `00521064` as `final: []` with `proven` and `sure` both true)* `livein2.py` already patches other Capstone errors (`summarize_fixed()`, lines 61-112); add base/index reads for `ldr`/`str`/`ldrd`/`strd`/`vldr`/`vstr` (incl. writeback) there, unit-test it, regenerate `livein2.json` and `livein3.json`, publish the diff. | red test; diff report |
 | F4 | `matched_abi.py` has no own-live-in check and no dropped-parameter check (`set(mm) & set(gm)`). It also reads `livein2.json` (line 50), missing `livein3.json`'s float-register fixes. | G1.2 |
 | F5 | `RE_DEFINE` (line 78) is non-greedy, truncating at the first `)` (`dereferenceable(64)`) *(verified)*; **1,988** C++ definitions miscounted *(reported)*. | balanced parsing (existing `split_top()`, line 82) + tests |
-| F6 | The `133` EU conflicts (3.2 item 6). | each conflict reviewed; assertion: zero unreviewed |
+| F6 | The `133` EU conflicts (3.2 item 6). | done in PR #93: entries removed, map name wins, `ExtraFunctionsNoMapCollision` asserts zero |
 | F7 | `6` PR #90 functions (`004E25B8`, `00521100`, `00555CFC`, `0056F89C`, `00325004`, `00383DF8`) and `27` `9b615ded` functions (`00361774`, `00556A04`, `00112D6C`, ...) flagged by the corrected checks, under triage *(reported)*. | re-gate (W0.4) |
 
 Lesson: two independent errors reinforced each other, and the live-in data's own confidence flags did not catch it. Every gate needs a **red test from a real past crash**, and must **fail closed** on inputs it could not analyse.
@@ -131,7 +131,7 @@ Lesson: two independent errors reinforced each other, and the live-in data's own
   - *Snapshot mode:* `matched_abi.py --snapshot decomp` reads `decomp/jobs.json`; stages committed sources and `decomp/include` with `build_one()`'s defines; caches IR by content hash + clang version (`actions/cache`). Ghidra prototypes come from a committed `decomp/ghidra_sigs.json` (prototype strings only) generated by `tools/export_snapshot.py` from the dump precedence and `SIG_OVERRIDES` the build uses (`tools/build_decomp.py` lines 330-337). Full sweep on `master`; on PRs, only rows whose sources, headers or callees changed.
   - Flags are attributed to the `caller` `parse_ir()` records, not to every owner of the file.
 - **`tools/proto_mismatch_scan.py` (*local*, blocking for snapshot PRs).** It already compares every declared prototype with the linked definition, native overrides included. First confirm it flags `002A52D8` (L6), then require `0` unreviewed mismatches. This replaces any native-override IR extraction in CI.
-- **Snapshot hygiene (*CI*):** each address in exactly one `jobs.json` row (L1); the `133` EU conflicts reviewed (F6).
+- **Snapshot hygiene (*CI*):** each address in exactly one `jobs.json` row (L1); no `extra_functions.json` entry on a map start (F6, done in PR #93: `decomp_tools` suite).
 - **Link map (*local*):** L5, plus `missing_primary` (computed by `build_one()`, line 1033) added to `report.json` and required empty.
 
 **Wave 1 entry gates (only if D6 opens a promotion wave):**
@@ -200,7 +200,7 @@ No coverage percentages are forecast: they are computed from W0.1 and after ever
 - **D2: no self-hosted runner (decided).** GitHub Actions runs only ROM-free work: `tools/run_host_tests.sh` (incl. snapshot hygiene), the MinGW loader compile, and `matched_abi.py --snapshot`. Builds, links and smokes are developer-run and recorded through the PR template.
 - **D3: batch promotions into minor releases (decided)**, when promotions happen at all (4.3).
 - **D4: ARM hardware (decided: research and recommend).** 6.1.
-- **D5: PR #90 merged (`c2ec2a95`); the crash fix lands on `fix/matched-abi-livein-00521060` (decided).** No promotion merges before W0.2-W0.4 are green.
+- **D5: PR #90 merged (`c2ec2a95`); the crash fix lands on `fix/matched-abi-livein-00521060` (decided; merged as PR #93, `2939443d`).** No promotion merges before W0.2-W0.4 are green.
 - **D6 (open, decide after W0.1): promotion policy.** (a) **On demand** (recommended unless W0.1 shows a large, cheap candidate set): a fallback is promoted only when a bug is traced to its Ghidra text and upstream has an `honest` match, or a refresh is needed anyway. (b) **Measured waves:** Waves 1-2 run in batches, stopped when marginal yield drops.
 
 ### 6.1 D4: ARM hardware recommendation

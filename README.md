@@ -8,9 +8,8 @@ No emulator.
 
 <p align="center"><img src="docs/screenshots/title.png" alt="Title screen running in the port (top and bottom screen)" width="400"></p>
 
-**Work in progress.** Playable through the final boss on Linux and Windows, with a few remaining
-bugs (including two known crashes in the final post-boss cutscenes; the credits and post-credits
-scene still play). See [Status](#status) and [STATUS.md](STATUS.md).
+**Work in progress.** Playable through the final boss, the post-boss cutscenes and the credits on
+Linux and Windows, with a few remaining bugs. See [Status](#status) and [STATUS.md](STATUS.md).
 
 ## You need your own game
 
@@ -121,18 +120,21 @@ profile.
 
 ### Android
 
-Prebuilt Android APKs are not included in v0.3.0–v0.4.1 releases (the last prebuilt
-`ALBW-native-v0.2.32-armeabi-v7a.apk` is on the
-[v0.2.32 release](https://github.com/spacestate1/albw-native/releases/tag/v0.2.32)). To build a
-current APK from source, run `packaging/android/build_apk.sh` after
+Each release since v0.6.1 has a 32-bit (`armeabi-v7a`) APK on its
+[release page](https://github.com/spacestate1/albw-native/releases/latest) (v0.3.0–v0.5.0 had none). To build
+one from source, run `packaging/android/build_apk.sh` after
 `python3 tools/build_decomp.py --snapshot decomp --arch android` (needs the Android SDK and NDK).
 
-The default APK requires 32-bit app support. For ARM64-only devices such as the Odin 3 Portal,
-follow the [experimental ARM64 build instructions](tools/arm64/README.md). The ARM64 build
-uses a separate compiler target and produces `build/ALBW-native-arm64-v8a.apk`.
+That APK needs the phone to run 32-bit apps. For ARM64-only devices such as the Odin 3 Portal there is an
+**experimental ARM64 build**: it is on `master` (PR #152, after v0.7.0) and not in a release yet, so build
+it yourself with the [ARM64 build instructions](tools/arm64/README.md). It uses a separate compiler
+target and produces `build/ALBW-native-arm64-v8a.apk`. Both APKs are the same app
+(`io.github.spacestate1.albwnative`) with the same data folder. Android installs an APK over the app only
+when both are signed with the same key, so your own build does not install over a release APK; uninstalling
+the old one first deletes its saves ([copy them first](#where-your-files-live-and-uninstalling)).
 
 On first start, choose your decrypted `.3ds` (see [You need your own game](#you-need-your-own-game)). It is
-copied into the app once. An APK built from current source takes the European or the American game. The
+copied into the app once. The v0.7.0 APK and newer take the European or the American game. The
 v0.2.32 APK takes only the European one: it rejects the American game and deletes the copy it made.
 On-screen buttons sit below the screens (configurable under
 `Esc > Screens > On-screen controls`: On / Auto / Off, plus `Second display` for dual-display
@@ -147,7 +149,8 @@ In the Android pause menu, open **Controls → Target device**. A connected cont
 is selected automatically. **Button layout** switches between Nintendo (A right),
 Xbox (A below), and Labels (as reported by the controller). The menu follows that
 layout. Select an action and press a physical button to rebind it. Manual bindings
-take priority over layout presets. Android Back cancels a pending rebind.
+take priority over layout presets. Android Back cancels a pending rebind. (Button layout is in
+APKs built from current source, not in v0.7.0.)
 
 Keyboard (rebind anything in `Esc > Controls`); controllers work too, with the buttons where they
 are on a 3DS, plus dual-motor rumble (20 cues, strength / sustain / opt-in low-HP heartbeat in
@@ -291,7 +294,8 @@ One window shows one screen at a time – handy on a laptop, TV or the Steam Dec
 
 Saves and save states live in `~/.local/share/albw-port/`, settings in `~/.config/albw-port/`
 (on Windows: `%USERPROFILE%\.local\share\albw-port\` and `%USERPROFILE%\.config\albw-port\`). Save
-states are in `states/` (European ROM) and `states-usa/` (American ROM).
+states are in `states/` (European ROM) and `states-usa/` (American ROM). Every file and folder the game
+writes: [Where your files live](#where-your-files-live-and-uninstalling).
 
 The port keeps copies of your saves in `save/backup/`: `latest` is the last complete save, and
 `auto-01` (newest) to `auto-10` are the saves found when the game started. A damaged or missing save
@@ -326,8 +330,8 @@ in the menu. Both work with the European and the American ROM.
 
 On Android the folders are in the app's data folder:
 `Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/portuguese` (or `chinese`). An APK
-built from current source makes both when it starts. The v0.2.32 APK has neither language. Copy the files
-there from a PC over USB, or with adb, for example:
+built from current source makes both when it starts; with the v0.7.0 APK, make the folder yourself. The v0.2.32
+APK has neither language. Copy the files there from a PC over USB, or with adb, for example:
 
 ```sh
 adb push luma /sdcard/Android/data/io.github.spacestate1.albwnative/files/.local/share/albw-port/portuguese/
@@ -343,8 +347,26 @@ the same session may be refused or not match.
 Set `ALBW_ARABIC_TRACE=1` to log archive sizes, pane dimensions, wrap decisions and line widths.
 
 **Portable mode:** create a folder named `albw-data` next to the AppImage (or `ALBW.exe`) and
-everything – saves, save states, settings, screenshots, logs – is kept in it. Or start with
-`ALBW_DATA_DIR=/any/folder`.
+saves, save states, settings, screenshots and the game's own logs are kept in it. Or start with
+`ALBW_DATA_DIR=/any/folder`. These stay outside an `albw-data` folder:
+
+- the remembered ROM path (`~/.config/albw-port/rom_path`, on Windows `%USERPROFILE%\.config\albw-port\rom_path`);
+- the AppImage's log folder when it starts without a terminal (`~/.local/state/albw-port/`, or
+  `$XDG_STATE_HOME/albw-port/`): `last-run.log`, `last-run.log.1`, `report.txt` and `bug-reports/` (bug
+  reports are written next to the log);
+- on Windows, `albw.log`, `albw.log.1` and `bug-reports\` (bug reports are written next to the log). They
+  are next to `ALBW.exe` when its folder can be written, else in `%USERPROFILE%\.local\share\albw-port\`
+  (outside `albw-data` in portable mode too). Started with `--console` (or with `ALBW_CONSOLE=1` set), the game
+  writes no `albw.log` and bug reports go to the state folder (`%USERPROFILE%\.local\state\albw-port\`,
+  in portable mode `albw-data\state\albw-port\`).
+
+With `ALBW_DATA_DIR` the AppImage puts the ROM path and its log folder in that folder too
+(`config/albw-port/` and `state/albw-port/`); `ALBW.exe` does not.
+
+Settings you give explicitly win over portable mode: an `ALBW_SAVE_DIR` that is already set keeps the
+saves (with `save-sets/` and `save-backup/` next to them) where it says, and `ALBW_STATE_DIR` keeps the
+save states where it says. Give such folders as full paths: a bare name such as `ALBW_SAVE_DIR=custom` is
+relative to the folder the game was started from, and `save-sets/` and `save-backup/` then go inside it.
 
 **Input recording and replay:** `ALBW_RECORD=<file>` records frame-by-frame input (with periodic
 position checkpoints); `ALBW_REPLAY=<file>` plays it back to reproduce runs or bugs. The controller's
@@ -368,7 +390,7 @@ waits, swap, pacing). While either is on, each area change prints a
 
 ## Texture packs
 
-On Android, open **Menu → Display → Azahar textures → Choose folder**. Select the shared
+On Android (an APK built from current source; not in v0.7.0), open **Menu → Display → Azahar textures → Choose folder**. Select the shared
 Azahar `load/textures` folder, its ALBW title-ID subfolder, or the directory with the
 `tex1_..._mip0.png` files. Grant read access and restart the game. The app reads the
 original files in place and remembers the folder. Select **Use default** to switch back
@@ -440,6 +462,60 @@ nothing else from your computer. GitHub sees your IP
 address, as with any download. The answer is kept in `update.cache` in the config folder, and on
 Linux also in `update.release.json` (the release's download list, used to install it).
 
+## Where your files live, and uninstalling
+
+The game installs nothing. **Before you delete anything, copy what you want to keep** to a place
+outside the game's folder and the folders below:
+
+- `albw-data/` next to the AppImage or `ALBW.exe`, if you made one: in portable mode it holds your saves,
+  their automatic backups, save states and settings (deleting the unzipped Windows folder deletes it);
+- `save/` (your in-game saves; its `backup/` folder is inside it), and `save-sets/` and `save-backup/` if
+  you use [save sets](#save-sets-speed-runs): **deleting `save/` deletes your saves for good**;
+- your `.3ds` / `.cci` file, if it is next to `ALBW.exe` or in its `roms\` folder (deleting the Windows
+  folder deletes it), and anything else of yours you put in that folder (`texture-pack\`, other files).
+
+Then delete the game itself (the AppImage, the unzipped Windows folder, the Android app, or your clone
+and its `build/`) and the folders below that you no longer want. The game never changes or deletes your
+`.3ds` file; on Android the app plays its own copy of it.
+
+**Linux (AppImage, `./run.sh`)**. When `XDG_DATA_HOME`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set,
+the game uses it in place of `~/.local/share`, `~/.config` or `~/.local/state`, except for the saves:
+`save/`, `save-sets/` and `save-backup/` always stay in `~/.local/share/albw-port/`. Only
+`ALBW_SAVE_DIR=<folder>` (which names the `save` folder; `save-sets/` and `save-backup/` go next to it;
+use a full path, see the **Portable mode** paragraph above) and portable mode move them; an `ALBW_SAVE_DIR`
+that is set wins over portable mode.
+
+| Folder | What is in it |
+|---|---|
+| `~/.local/share/albw-port/` | `save/` (the saves: `savedata/`, and `backup/` with `latest/`, `auto-01`..`auto-10`, `damaged-<time>/`, `reset-<time>/`); `save-sets/` and `save-backup/` ([Save sets](#save-sets-speed-runs)); `states/` and `states-usa/` (save states); `screenshots/`; `texture-pack/`, `portuguese/`, `chinese/` and `romfs/` (files you added) |
+| `~/.config/albw-port/` | `layout.cfg` (display, screens, language, update settings), `input.cfg` (bindings), `rom_path` (and `rom_path_usa` for `./run.sh`), `programs.cache` and `programs.bin` (compiled shaders: safe to delete, the game records them again), `update.cache` and `update.release.json`; `gamecontrollerdb.txt` if you added one; **if you build the Android APK yourself**, `android-signing.keystore` (always here, `XDG_CONFIG_HOME` is not used for it; `ALBW_APK_KEYSTORE` names another file): **back it up**, because later APKs signed with another key cannot install over the app, and uninstalling the app deletes its saves |
+| `~/.local/state/albw-port/` | `last-run.log` and `last-run.log.1` (AppImage started without a terminal, or `Esc > Advanced` logging), `report.txt` (the end of the log when the game stopped with an error), `bug-reports/`, `crash.log` (what the game printed when it crashed) |
+| next to the AppImage | `<AppImage name>.backup` (the version before the last update), `albw-data/` (portable mode) |
+
+**Windows:** `%USERPROFILE%` below is your user folder (the game uses `HOME` instead when it is set).
+
+| Folder | What is in it |
+|---|---|
+| the game's folder | `albw.log` and `albw.log.1` and `bug-reports\` (when the folder can be written), `backup-<version>\` (the versions before the last updates, at most two), `roms\` and `texture-pack\` (files you added), `albw-data\` (portable mode) |
+| `%USERPROFILE%\.local\share\albw-port\` | the same as Linux `~/.local/share/albw-port/` (saves, save sets, save states, screenshots, texture pack, translations, RomFS overrides); `albw.log`, `albw.log.1` and `bug-reports\` here if the game's folder cannot be written (in portable mode too) |
+| `%USERPROFILE%\.local\state\albw-port\` | only when the game was started with `--console` or with `ALBW_CONSOLE=1` set (no `albw.log` then): `bug-reports\`, and `last-run.log` / `last-run.log.1` if you turn on `Esc > Advanced` logging; in portable mode this is `albw-data\state\albw-port\` |
+| `%USERPROFILE%\.config\albw-port\` | `layout.cfg`, `input.cfg`, `rom_path`, `programs.cache`, `programs.bin`, `update.cache` |
+
+**Android:** the game's files are in the app's folder,
+`Android/data/io.github.spacestate1.albwnative/files/` (the app's internal storage when Android gives it
+no such folder): `rom.3ds` (the copy of your game), `albw.log` and `albw.log.1`, `bug-reports/`, and the Linux
+folders under it (`.local/share/albw-port/` with the saves and save states, `.config/albw-port/` with the
+settings). Uninstalling the app makes Android delete that folder, saves included: copy
+`.local/share/albw-port/save` to a PC first if you want to keep them. A texture folder chosen under
+`Azahar textures` is only read, never moved or deleted; the choice is kept in the app's private
+settings and Android keeps the read permission; both go when the app is uninstalled. `Use default`
+forgets the choice.
+
+**Portable mode** puts the Linux folders in `albw-data/share/albw-port/`, `albw-data/config/albw-port/` and
+`albw-data/state/albw-port/` (Windows too), the saves, save sets and save backups included, except the
+files listed in the **Portable mode** paragraph above and folders you named with `ALBW_SAVE_DIR` or
+`ALBW_STATE_DIR`, which win over it.
+
 ## Reporting a problem
 
 Press `Esc` in the game, then **`Support > Create bug report`** to create a local bundle (logs,
@@ -453,17 +529,20 @@ error before a window opens, the AppImage shows the end of the log in a dialog (
 
 ## Status
 
-Working (as of **v0.4.1**): boot, title, file select, saving and loading, cross-build save states
-with dual-screen thumbnails; the overworld (Hyrule and Lorule), houses, items, combat, wall merging,
-and dungeons through the final boss on both Linux and Windows; HD texture packs, RomFS overrides,
-dual-motor controller rumble, single-clock 60 Hz pacing, rebuilt pause menu and QoL features,
-Wayland + X11 automatic fallback, and Steam Deck / Steam Desktop Mode overlay support.
+Working (as of **v0.7.0**): boot, title, file select, saving and loading (with automatic backups),
+save states with dual-screen thumbnails (same build; states from another version may not load); the
+overworld (Hyrule and Lorule), houses, items, combat, wall merging, dungeons, the final boss, the
+post-boss cutscenes and the credits on Linux and Windows; the European and the American ROM; English,
+French, German, Italian, Spanish and Arabic, plus Brazilian Portuguese and Simplified Chinese from
+fan-translation files you add; HD texture packs, RomFS overrides, dual-motor controller rumble,
+single-clock 60 Hz pacing and optional 120 Hz frame interpolation, single-screen mode with page turning,
+the pause menu and QoL features, Wayland + X11 automatic fallback, and Steam Deck / Steam Desktop Mode
+overlay support. Android: the 32-bit APK in each release since v0.6.1; the ARM64 build is experimental and only on
+`master` (see [Android](#android)).
 
-Known problems: crashes in the final post-boss cutscenes (issue #69; the credits and post-credits
-scene still play); blank dungeon-map floor number labels (#75); controller map-floor scrolling and
-Hyrule/Lorule map switching in single-screen mode (#67, #72); fairy-revive blackout circle (#68);
-short splash sound effects (#63); miscellaneous minor visual bugs (#70); and PICA fog / save-state
-alias follow-ups (#74, #79). Full details: [STATUS.md](STATUS.md) and [MISSING.md](MISSING.md).
+Known problems: blank dungeon-map floor number labels (#75); fairy-revive blackout circle (#68);
+short splash sound effects (#63); miscellaneous minor visual bugs (#70); and PICA fog follow-ups
+(#74). Full details: [STATUS.md](STATUS.md) and [MISSING.md](MISSING.md).
 Please report what you find.
 
 ## How it works (short)

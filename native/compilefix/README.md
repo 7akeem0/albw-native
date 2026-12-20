@@ -6,7 +6,7 @@ compile in the systemic round-2 rebuild #3 (`build/decomp/report.json`, 283 fail
 every file gives the USA/EU address, the compile error, what was changed, and the confidence.
 
 **Status: linked.** Both `tools/link.sh` and `tools/link64.sh` compile `native/compilefix/*.c`
-(now 773 `func_*.c` files as of v0.4.1; the summary table below is the original run-3 bring-up
+(781 `func_*.c` files as of v0.7.0; the summary table below is the original run-3 bring-up
 snapshot). The files include `compilefix.h` from this folder; the 24 route rewrites include
 `../route/route.h`. Every file compiles with no errors under
 `clang -std=gnu11 -Wall -Wno-unused-parameter -Inative/include -I../albw-decomp-ai/shared/include -include native/albw_native.h`

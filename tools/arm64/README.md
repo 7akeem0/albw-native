@@ -1,5 +1,8 @@
 # Experimental Android ARM64 port
 
+Merged in PR #152 after v0.7.0: it is on `master` and in no release yet, so build it from source as
+below. Releases ship the 32-bit `armeabi-v7a` APK, which stays the default build.
+
 This is a native AArch64 build that preserves the original game's ARM32 data
 layouts. It does not execute ARM32 instructions and does not require Android's
 32-bit app support.
@@ -76,7 +79,9 @@ ALBW_ANDROID_ABI=arm64-v8a packaging/android/build_apk.sh
 The normal 32-bit Android build remains the default. ARM64 output is separate:
 `build/decomp-android-arm64`, `build/arm64`, and
 `build/ALBW-native-arm64-v8a.apk`. `ALBW_APK_KEYSTORE` selects the signing key;
-keep the same key for subsequent updates.
+keep the same key for subsequent updates. Both APKs have the same application ID and data folder, so an APK
+signed with another key (a release APK, or a build from another machine) does not install over the app;
+uninstalling it first deletes its saves and save states (README, "Where your files live").
 
 `ALBW_ARM64_RETRY=1 python3 tools/arm64/link.py` reuses a native object when
 retrying a failed link only if its input record still matches: the same commands,
