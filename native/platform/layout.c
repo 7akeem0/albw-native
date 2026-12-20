@@ -496,13 +496,17 @@ void layout_edit_set_size(LayoutConfig *c, const Layout *l, int s, float n) {
 }
 
 /* ------------------------------------------------------------------ config file */
+/* bytes for a config path: a folder as long as the Windows loader allows (ALBW_PATH_MAX, windows/update_check.h:
+ * 1040, a long UTF-8 path under ALBW.exe's UTF-8 code page) and the names joined to it (Codex F4 class, PR #180) */
+#define LAYOUT_PATH_MAX 1280
 const char *layout_default_path(void) {
-    static char buf[1024];
+    static char buf[LAYOUT_PATH_MAX];
     const char *e = getenv("ALBW_LAYOUT_CFG");
     if (e && *e) return e;
     const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    if (x && *x) snprintf(buf, sizeof buf, "%s/albw-port/layout.cfg", x);
-    else snprintf(buf, sizeof buf, "%s/.config/albw-port/layout.cfg", h ? h : ".");
+    int r = x && *x ? snprintf(buf, sizeof buf, "%s/albw-port/layout.cfg", x)
+                    : snprintf(buf, sizeof buf, "%s/.config/albw-port/layout.cfg", h ? h : ".");
+    if (r < 0 || (size_t)r >= sizeof buf) buf[0] = 0;   /* too long: no file (load keeps the defaults, save fails) */
     return buf;
 }
 
@@ -526,8 +530,8 @@ float layout_parse_float(const char *s, const char **end) {
 }
 
 static int mkdirs_for(const char *path) {
-    char d[1024];
-    snprintf(d, sizeof d, "%s", path);
+    char d[LAYOUT_PATH_MAX];
+    if (!*path || snprintf(d, sizeof d, "%s", path) >= (int)sizeof d) { errno = ENAMETOOLONG; return -1; }
     for (char *p = d + 1; *p; p++) {
         if (*p != '/') continue;
         *p = 0;
@@ -699,7 +703,7 @@ static int layout_sync_parent_dir(const char *path) {
     (void)path;
     return 0;   /* lx_rename uses MOVEFILE_WRITE_THROUGH */
 #else
-    char dir[1100];
+    char dir[LAYOUT_PATH_MAX];
     if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return 0;
     char *sl = strrchr(dir, '/');
     if (sl) { if (sl == dir) sl[1] = 0; else *sl = 0; }
@@ -722,7 +726,7 @@ static int layout_sync_parent_dir(const char *path) {
 int layout_save(const LayoutConfig *c, const char *path) {
     if (!path) path = layout_default_path();
     if (mkdirs_for(path)) return -1;
-    char tmp[1140];
+    char tmp[LAYOUT_PATH_MAX + 32];
     FILE *f = layout_open_tmp(path, tmp, sizeof tmp);
     if (!f) return -1;
     char r[32];

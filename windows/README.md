@@ -2,7 +2,9 @@
 
 `bash windows/build_windows.sh` (run on Linux after `./build.sh`) makes `build/windows-release/`
 and `build/ALBW-windows.zip`: a self-contained folder that runs on 64-bit and 32-bit Windows 10 / 11
-by double-clicking `ALBW.exe`.
+by double-clicking `ALBW.exe`. It needs the MinGW-w64 i686 toolchain, including
+`i686-w64-mingw32-windres` (binutils): `ALBW.exe` embeds `windows/albw.manifest` and a VERSIONINFO
+filled from `VERSION`, both compiled by `windows/resources.sh` into `build/win/albw_res.o`.
 
 **Status:** Fully playable on real Windows 10 / 11 hardware (NVIDIA and AMD GPUs verified). Release
 zips are named `ALBW-windows-v<version>.zip` (`-experimental.zip` up to v0.6.1; the one-click updater
@@ -108,6 +110,35 @@ Command-line flags handled by `ALBW.exe` (and matching environment variables):
   if that folder is not writable), not written when started from a console (`--console`). On a crash
   or fatal error, the loader logs the faulting address and game stack frames and copies the log to
   the clipboard; in-game bug-report bundles are created via `Esc > Support > Create bug report`.
+
+## Manifest, UTF-8 and the C runtime
+
+`windows/albw.manifest` sets one thing only: `activeCodePage` UTF-8. On Windows 10
+1903 and later every narrow (`A`) Win32 call and the C library then take and return UTF-8, as the game's
+Linux code and SDL3 expect, so a user name or folder outside the system code page works; older Windows
+ignores it. It has no `dpiAware` (SDL3 sets the window's DPI mode), no `requestedExecutionLevel` (it
+would turn off the UAC file virtualization an install in `Program Files` relies on), no `supportedOS`
+(it changes what version checks report to SDL3.dll and Mesa; untested) and no `longPathAware`: with it
+(and `LongPathsEnabled` set), `GetTempPathA`, `GetTempPathW` and `GetTempPath2W` never return when `TMP` /
+`TEMP` is longer than 260 characters (a probe on Windows 11 10.0.26300; without it they return at once,
+falling back to the user's profile folder), and the loader's `lx_fmemopen` and DLLs in the process ask
+for the temp path. Paths stay limited to 260 characters, as before. `tools/tests/win_resources_test.sh`
+checks this, and `tools/tests/win_codepage_test.py` rejects a `WideCharToMultiByte` /
+`MultiByteToWideChar` call that can run as UTF-8 (`CP_ACP`, `CP_THREAD_ACP`, a variable) with
+default-char pointers or flags that UTF-8 does not allow (Microsoft documents those as failing).
+
+`ALBW.exe` links `msvcrt.dll`, MinGW-w64's default C runtime; Microsoft documents UTF-8 code-page
+support for the UCRT only. The loader's path calls through msvcrt (`fopen`, `freopen`, `_open`,
+`_stat64`, `_access`, `_mkdir`, `remove`, `_unlink`) end in the `A` Win32 functions (`CreateFileA`,
+`GetFileAttributesA`, `CreateDirectoryA`, `DeleteFileA`, `FindFirstFileA` / `GetFullPathNameA`), which
+Windows converts with the process code page; msvcrt's own byte scans of a path (`_stat64`'s `_mbs*`
+checks) are safe because no UTF-8 sequence contains `/` or `\`. `_putenv` converts with
+`MultiByteToWideChar(CP_ACP, 0, ...)` (read from `msvcrt.dll`'s code). A probe built like
+`ALBW.exe` (same manifest and toolchain, msvcrt) passed on Windows 11 10.0.26300 from a folder named
+`José`: `argv`, `GetModuleFileNameA`, `_mkdir`, `fopen`, `_open`, `freopen`, `_stat64`, `_access`,
+`remove`, `_unlink`, `_putenv` / `getenv` (as seen by `GetEnvironmentVariableW`) and the updater's
+recursive delete all kept `é`, `日本` and `テスト` intact. Not tested: Windows 10 1903-22H2 (that
+Windows 11 build also accepted `lpUsedDefaultChar` for `CP_UTF8`, which the documentation forbids).
 
 ## Limits
 

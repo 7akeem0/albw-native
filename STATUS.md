@@ -189,6 +189,8 @@ an in-game save fixes it.
 - **Test harness:** `ALBW_ROUTE="at 60;load N;..."` (`load` is 0-based: user slot N = `load N-1`),
   `SDL_VIDEO_DRIVER=offscreen`, `ALBW_SHOT=<frames>` + `ALBW_SHOT_DIR`, `ALBW_KEEP_AFTER_SCANOUT=1`,
   `ALBW_RECORD` / `ALBW_REPLAY` (they do not capture the item strip or the bottom menu: README).
+  `python3 tools/contact_sheet.py <ALBW_SHOT_DIR> sheet.png [columns] [scale]` puts every
+  `shot_<frame>_top/bottom.ppm` on one labelled PNG in frame order (standard library only).
 - **Releases:** bump `VERSION`, commit, then build `tools/make_release_appimage.sh` (podman/docker,
   Ubuntu 22.04 container) and `ALBW_JOBS=2 bash windows/build_windows.sh` (→ `build/ALBW-windows.zip`);
   optional Android APK via `ALBW_JOBS=2 packaging/android/build_apk.sh`; copy artifacts into

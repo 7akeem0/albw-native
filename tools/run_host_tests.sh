@@ -99,11 +99,56 @@ EOF
 }
 
 # --- 2. Script syntax, gen_ssmap cap test (T6-1), AndroidManifest template + rewrite check (T6-5) ---
+# tools/make_appimage.sh ($1) pins appimagetool: no "continuous" tag, a 64-hex SHA-256, a tagged release URL of
+# APPIMAGETOOL_VER, and the digest checked on the cached tool and on a download
+appimagetool_pin_check() {
+    local mk=$1
+    ! grep -qE 'releases/download/continuous' "$mk" \
+        || { echo "$mk downloads appimagetool from the moving 'continuous' tag: pin a release" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_SHA256=[0-9a-f]{64}$' "$mk" \
+        || { echo "$mk: no APPIMAGETOOL_SHA256=<64 hex digits>" >&2; return 1; }
+    grep -qE '^APPIMAGETOOL_URL=https://github\.com/AppImage/appimagetool/releases/download/[0-9]+\.[0-9]+\.[0-9]+/' "$mk" \
+        || { echo "$mk: APPIMAGETOOL_URL must name a tagged AppImage/appimagetool release" >&2; return 1; }
+    # the version named is the release the URL downloads
+    local ver url
+    ver=$(sed -n 's/^APPIMAGETOOL_VER=//p' "$mk")
+    url=$(sed -n 's/^APPIMAGETOOL_URL=//p' "$mk")
+    [[ -n $ver && $url == "https://github.com/AppImage/appimagetool/releases/download/$ver/"* ]] \
+        || { echo "$mk: APPIMAGETOOL_VER ($ver) is not the release APPIMAGETOOL_URL downloads ($url)" >&2; return 1; }
+    # both checks: the cached tool before it is used, and a download before it replaces the cache
+    grep -qE '^if ! echo "\$APPIMAGETOOL_SHA256  \$TOOL" \| sha256sum -c --status' "$mk" \
+        || { echo "$mk: the cached appimagetool is not checked against APPIMAGETOOL_SHA256 before use" >&2; return 1; }
+    grep -qE 'echo "\$APPIMAGETOOL_SHA256  \$TOOL\.part" \| sha256sum -c --status' "$mk" \
+        || { echo "$mk: a downloaded appimagetool is not checked against APPIMAGETOOL_SHA256" >&2; return 1; }
+}
+
 suite_scripts_and_metadata() {
     local sh
     for sh in tools/link.sh tools/run_host_tests.sh packaging/android/build_apk.sh packaging/appimage/AppRun \
-              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh; do
+              packaging/appimage/albw-update.sh tools/tests/appimage_update_test.sh tools/tests/apk_arm64_check_test.sh \
+              windows/build_windows.sh windows/resources.sh tools/tests/win_resources_test.sh; do
         bash -n "$sh" || return 1
+    done
+    # ALBW.exe's resources: the manifest (UTF-8 code page; no longPathAware, supportedOS, DPI or execution-level
+    # setting) compiles with windres and is embedded as RT_MANIFEST 1 (skipped without MinGW windres)
+    bash tools/tests/win_resources_test.sh || return 1
+    # code-page conversions that can run as CP_UTF8 under that manifest (CP_ACP, CP_THREAD_ACP, a variable) pass
+    # NULL default-char pointers and UTF-8-legal flags: anything else fails the call on Windows 10 1903+
+    python3 tools/tests/win_codepage_test.py || return 1
+    # tools/make_appimage.sh builds the shipped AppImage with appimagetool: a tagged release checked against its
+    # SHA-256 before use, never the moving "continuous" build
+    appimagetool_pin_check tools/make_appimage.sh || return 1
+    # the check itself: copies of the script with one safeguard taken out must fail it (Codex F9, PR #180)
+    local mk=tools/make_appimage.sh cut
+    for cut in 's#^APPIMAGETOOL_VER=.*#APPIMAGETOOL_VER=9.9.9#' \
+               's#^if ! echo "\$APPIMAGETOOL_SHA256  \$TOOL" | sha256sum -c --status 2>/dev/null; then#if true; then#' \
+               's#echo "\$APPIMAGETOOL_SHA256  \$TOOL.part" | sha256sum -c --status#true#' \
+               's#releases/download/1#releases/download/continuous/1#'; do
+        sed "$cut" "$mk" > "$TMP/make_appimage_cut.sh"
+        cmp -s "$mk" "$TMP/make_appimage_cut.sh" && { echo "appimagetool_pin_check fixture changed nothing: $cut" >&2; return 1; }
+        if appimagetool_pin_check "$TMP/make_appimage_cut.sh" 2>/dev/null; then
+            echo "appimagetool_pin_check passes $mk with \"$cut\" applied" >&2; return 1
+        fi
     done
     # gen_ssmap.py on an lld (ARM64) map: padded rows and absolute object paths keep the save ranges
     python3 tools/arm64/map_test.py || return 1
@@ -231,7 +276,8 @@ PY
     python3 - "$TMP" tools/check_arm_ptrs.py tools/gen_ssmap.py tools/fallthrough_bin.py tools/prof_report.py \
         tools/build_decomp.py tools/pmf_call_fix.py tools/export_snapshot.py tools/tests/snapshot_hygiene.py \
         tools/tests/stack_arg_hazard.py tools/tests/pmf_snapshot_test.py tools/tests/ghidra_alt_test.py \
-        tools/tests/test_ctor_sweep.py tools/indirect_args_scan.py tools/tests/test_indirect_args_scan.py <<'PY' || return 1
+        tools/tests/test_ctor_sweep.py tools/indirect_args_scan.py tools/tests/test_indirect_args_scan.py \
+        tools/contact_sheet.py tools/tests/contact_sheet_test.py <<'PY' || return 1
 import os, py_compile, sys
 tmp = sys.argv[1]
 for i, src in enumerate(sys.argv[2:]):
@@ -827,6 +873,14 @@ EOF
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
             native/platform/test/rom_discovery_test.c -o "$TMP/rom_discovery_test$m" || return 1
         "$TMP/rom_discovery_test$m" "$TMP/romcode_$m" || return 1
+        # windows/loader.c pick_rom: a rom_path line that is not UTF-8 (saved by an ALBW.exe without the UTF-8
+        # manifest) is read in the system's ANSI code page when that, not the line as it is, names a readable file
+        sed -n '/ALBW_UTF8_BLOCK_BEGIN/,/ALBW_UTF8_BLOCK_END/p' windows/loader.c > "$TMP/romcode/loader_utf8_block.inc" || return 1
+        grep -q 'static void rom_path_resolve(char \*s, size_t n' "$TMP/romcode/loader_utf8_block.inc" \
+            || { echo "windows/loader.c: ALBW_UTF8 block with rom_path_resolve() not found" >&2; return 1; }
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -I"$TMP/romcode" \
+            native/platform/test/loader_utf8_test.c -o "$TMP/loader_utf8_test$m" || return 1
+        "$TMP/loader_utf8_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror \
             native/platform/qol.c native/platform/test/qol_test.c -lm -lz -o "$TMP/qol_test$m" || return 1
         "$TMP/qol_test$m" || return 1
@@ -1301,6 +1355,13 @@ suite_indirect_args() {
     [[ ${PIPESTATUS[0]} -eq 0 ]]
 }
 
+# --- 5f. tools/contact_sheet.py: ALBW_SHOT frames (shot_<frame>_top/bottom.ppm) on one PNG, from generated PPMs
+# (standard library only; no ROM, no build) ---
+suite_contact_sheet() {
+    python3 tools/tests/contact_sheet_test.py 2>&1 | tail -4
+    [[ ${PIPESTATUS[0]} -eq 0 ]]
+}
+
 # --- 6. native/core tests ---
 suite_core() {
     if [[ "$NO_32BIT" != 1 ]]; then
@@ -1464,6 +1525,7 @@ run_suite "build_cache (incremental-build cache invalidation: content keys, head
 run_suite "arm64_tools (layout bridge rebuild rules, link.py retry records, golden IR, shared link checks)" suite_arm64_tools
 run_suite "ctor_sweep (pc-relative literal-pool loads)" suite_ctor_sweep
 run_suite "indirect_args (indirect_args_scan.py CFG reaching writes, BOOT_LOG 228)" suite_indirect_args
+run_suite "contact_sheet (tools/contact_sheet.py on generated ALBW_SHOT PPMs)" suite_contact_sheet
 run_suite "native/core" suite_core
 run_suite "native/framework" suite_framework
 run_suite "native/gameplay" suite_gameplay

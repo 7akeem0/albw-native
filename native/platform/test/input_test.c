@@ -7,6 +7,7 @@
  * (tools/run_host_tests.sh runs it on both 32-bit and 64-bit.) */
 #define _GNU_SOURCE
 #include "../input.c"
+#include <ftw.h>
 #include <math.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -128,7 +129,12 @@ int SDL_GetNumJoystickHats(SDL_Joystick *j) { (void)j; return 0; }
 SDL_GUID SDL_GetJoystickGUID(SDL_Joystick *j) { (void)j; SDL_GUID g; memset(&g, 0, sizeof g); return g; }
 const char *SDL_GetJoystickName(SDL_Joystick *j) { (void)j; return ""; }
 int SDL_AddGamepadMapping(const char *m) { (void)m; return -1; }
-int SDL_AddGamepadMappingsFromFile(const char *f) { (void)f; return 0; }
+static char g_mapping_db_seen[2048];   /* the gamecontrollerdb.txt paths input_init() loaded, ";"-separated */
+int SDL_AddGamepadMappingsFromFile(const char *f) {
+    size_t k = strlen(g_mapping_db_seen);
+    snprintf(g_mapping_db_seen + k, sizeof g_mapping_db_seen - k, "%s;", f);
+    return 0;
+}
 
 /* ------------------------------------------------------------------ harness */
 static int g_fail, g_checks;
@@ -868,6 +874,43 @@ static void test_armed_pad_hotplug(void) {
     input_shutdown();
 }
 
+/* Codex F4 (PR #180): a config folder whose UTF-8 path is over 512 bytes (a long non-ASCII portable or profile
+ * folder under ALBW.exe's UTF-8 code page) keeps input.cfg's path whole through config_path, save, load, reload
+ * and the gamecontrollerdb.txt next to it. Runs last: it sets the default path once. */
+static int rm_tree_entry(const char *p, const struct stat *st, int flag, struct FTW *f) {
+    (void)st; (void)flag; (void)f;
+    return remove(p);
+}
+static void test_long_utf8_config_dir(void) {
+    char root[64] = "/tmp/albw_input_long_XXXXXX", xdg[1024], want[1200], db[1200];
+    CHECK(mkdtemp(root) != NULL);
+    int k = snprintf(xdg, sizeof xdg, "%s", root);
+    for (int part = 0; part < 3; part++) {   /* 3 folders of 70 x U+65E5 (210 bytes each): over 640 bytes */
+        xdg[k++] = '/';
+        for (int i = 0; i < 70; i++) { memcpy(xdg + k, "\xE6\x97\xA5", 3); k += 3; }
+        xdg[k] = 0;
+        CHECK(mkdir(xdg, 0755) == 0);
+    }
+    CHECK(strlen(xdg) > 640);
+    snprintf(want, sizeof want, "%s/albw-port/input.cfg", xdg);
+    unsetenv("ALBW_INPUT_CFG");
+    setenv("XDG_CONFIG_HOME", xdg, 1);
+    CHECK(!strcmp(input_config_path(), want));
+    CHECK(input_save(NULL) == 0);
+    CHECK(access(want, R_OK) == 0);
+    CHECK(input_load(NULL) == 0);
+    CHECK(input_reload() == 0);   /* reloads the file it loaded: the whole path */
+    snprintf(db, sizeof db, "%s/albw-port/gamecontrollerdb.txt", xdg);
+    write_cfg(db, "# no mappings\n");
+    strcat(db, ";");
+    g_mapping_db_seen[0] = 0;
+    CHECK(input_init() == 0);
+    CHECK(!strncmp(g_mapping_db_seen, db, strlen(db)));
+    input_shutdown();
+    unsetenv("XDG_CONFIG_HOME");
+    CHECK(nftw(root, rm_tree_entry, 16, FTW_DEPTH | FTW_PHYS) == 0);
+}
+
 int main(void) {
     test_boot_held_l3();   /* first: needs the process-start edge state */
     test_defaults_and_migration();
@@ -879,6 +922,7 @@ int main(void) {
     test_pad_reset();
     test_axis_active_switch();
     test_armed_pad_hotplug();
+    test_long_utf8_config_dir();
     printf("input: %d checks, %d failed (%d-bit)\n", g_checks, g_fail, (int)(sizeof(void *) * 8));
     return g_fail != 0;
 }

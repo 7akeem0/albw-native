@@ -30,7 +30,7 @@ OUT=$ROOT/build/windows-release
 SDL_SHA=d2d3bf3fb97a90b22e908a306d7362631ef1bab229d988fe6669595dc29cd9ed
 ZLIB_SHA=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
 MESA_SHA=cbc2679d25a513ce02c79957f3c3eb9061ccf286dfd6495388687dc8a445964e
-for t in $CC i686-w64-mingw32-objdump curl make 7z; do
+for t in $CC i686-w64-mingw32-objdump i686-w64-mingw32-windres curl make 7z; do
     command -v $t >/dev/null || { echo "Missing tool: $t (MinGW-w64 i686 cross compiler + binutils, curl, make, 7z / p7zip)."; exit 1; }
 done
 mkdir -p "$DEPS" build/win
@@ -118,9 +118,14 @@ mkdir -p build/win
 #   0x30000000..0x303FFFFF  g_fixed: game data (.albw_ro / _rw / _zi)
 #   0x40000000..0x5BFFFFFF  g_fixed: pmem areas
 # The loader logs where Windows put the exe ("albw: ALBW.exe at ...") and says so if it is ever inside 0x00100000..0x007FFFFF.
-$CC -O2 -mstackrealign -Wall -Wno-unused-function -I"$ZL/include" windows/loader.c -o build/win/ALBW.exe \
+# windows/resources.sh: the VERSIONINFO (from VERSION) and the application manifest (windows/albw.manifest:
+# UTF-8 code page), checked in the exe below
+bash windows/resources.sh build/win/albw_res.o
+$CC -O2 -mstackrealign -Wall -Wno-unused-function -I"$ZL/include" windows/loader.c build/win/albw_res.o -o build/win/ALBW.exe \
     -L"$ZL/lib" -lz -lcomdlg32 -lwinmm -lsynchronization -mwindows -static -static-libgcc \
     -Wl,--large-address-aware -Wl,--image-base,0x02000000 -Wl,--dynamicbase -Wl,--nxcompat -Xlinker --stack=0x200000,0x20000
+grep -qaF '<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>' build/win/ALBW.exe \
+    || { echo "ALBW.exe was linked without its manifest (windows/albw.manifest)"; exit 1; }
 
 # --- 6. package ------------------------------------------------------------------------------------
 rm -rf "${OUT:?}"

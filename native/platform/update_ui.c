@@ -33,9 +33,12 @@
 #define UPDATE_UI_DEFAULT_PLAT ALBW_UPD_PLAT_NONE
 #endif
 
+/* bytes for the config folder: as long as the Windows loader allows (ALBW_PATH_MAX, windows/update_check.h: 1040,
+ * a long UTF-8 path under ALBW.exe's UTF-8 code page) and a little more; a file path in it gets 64 more */
+#define UPD_UI_DIR_MAX 1280
 static struct {
     int inited, enabled, boot_confirmed, platform;
-    char cfg_dir[1024];
+    char cfg_dir[UPD_UI_DIR_MAX];
     char cur_ver[ALBW_UPD_VER_MAX];
     AlbwUpdCache cache;
     int have_cache;
@@ -80,8 +83,9 @@ static void update_ui_capture_status(void) {
 
 /* <cfg_dir>/name, at most max bytes: malloc'd and 0-terminated (*n its size), NULL otherwise */
 static char *update_ui_read_file(const char *name, size_t max, size_t *n) {
-    char path[1100];
-    snprintf(path, sizeof path, "%s/%s", g_upd.cfg_dir, name);
+    char path[UPD_UI_DIR_MAX + 64];
+    int pl = snprintf(path, sizeof path, "%s/%s", g_upd.cfg_dir, name);
+    if (!g_upd.cfg_dir[0] || pl < 0 || (size_t)pl >= sizeof path) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     char *buf = (char *)malloc(max + 2);
@@ -103,10 +107,11 @@ static void update_ui_load_prefs(void) {
 
 /* update.prefs from g_upd.prefs (a temporary file, then renamed over it); 0 = written */
 static int update_ui_save_prefs(void) {
-    char path[1100], tmp[1120], text[ALBW_UPD_PREFS_MAX];
+    char path[UPD_UI_DIR_MAX + 64], tmp[UPD_UI_DIR_MAX + 96], text[ALBW_UPD_PREFS_MAX];
     int len = albw_upd_prefs_format(&g_upd.prefs, text, sizeof text);
     if (len < 0) return -1;
-    snprintf(path, sizeof path, "%s/update.prefs", g_upd.cfg_dir);
+    int pl = snprintf(path, sizeof path, "%s/update.prefs", g_upd.cfg_dir);
+    if (!g_upd.cfg_dir[0] || pl < 0 || (size_t)pl >= sizeof path) return -1;
     /* a temp name of this process's own, created with O_EXCL: a file or link already at the name is never
        opened (the layout.c pattern; review C4) */
     static unsigned seq;
@@ -129,13 +134,15 @@ static int update_ui_save_prefs(void) {
 }
 
 void update_ui_init(const char *cfg_dir, const char *cur_ver) {
+    int dl;
     if (cfg_dir && *cfg_dir) {
-        snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s", cfg_dir);
+        dl = snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s", cfg_dir);
     } else {
         const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-        if (x && *x) snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s/albw-port", x);
-        else snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s/.config/albw-port", h && *h ? h : ".");
+        if (x && *x) dl = snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s/albw-port", x);
+        else dl = snprintf(g_upd.cfg_dir, sizeof g_upd.cfg_dir, "%s/.config/albw-port", h && *h ? h : ".");
     }
+    if (dl < 0 || (size_t)dl >= sizeof g_upd.cfg_dir) g_upd.cfg_dir[0] = 0;   /* too long: no files (not a cut folder) */
     if (!cur_ver) cur_ver = getenv("ALBW_VERSION");
     albw_upd_copy(g_upd.cur_ver, sizeof g_upd.cur_ver,
                   cur_ver && albw_upd_printable(cur_ver, ALBW_UPD_VER_MAX) ? cur_ver : "");
@@ -183,10 +190,11 @@ static void update_ui_load_release_json(void) {
 
 /* read the cache file now; 1 if what it says changed */
 static int update_ui_reload(long long mtime, long long size) {
-    char path[1100], buf[ALBW_UPD_CACHE_MAX + 1];
+    char path[UPD_UI_DIR_MAX + 64], buf[ALBW_UPD_CACHE_MAX + 1];
     AlbwUpdCache c;
     int have = 0;
     snprintf(path, sizeof path, "%s/update.cache", g_upd.cfg_dir);
+    if (!g_upd.cfg_dir[0]) path[0] = 0;   /* no folder: no file */
     albw_upd_cache_clear(&c);
     if (size >= 0 && size <= ALBW_UPD_CACHE_MAX) {
         FILE *f = fopen(path, "rb");
@@ -213,9 +221,10 @@ int update_ui_poll(void) {
     long long now = update_ui_now();
     if (g_upd.last_poll && now >= g_upd.last_poll && now - g_upd.last_poll < UPDATE_UI_POLL_SECONDS) return 0;
     g_upd.last_poll = now ? now : 1;
-    char path[1100];
+    char path[UPD_UI_DIR_MAX + 64];
     struct stat st;
     snprintf(path, sizeof path, "%s/update.cache", g_upd.cfg_dir);
+    if (!g_upd.cfg_dir[0]) path[0] = 0;   /* no folder: no file */
     long long mtime = -1, size = -1;
     if (stat(path, &st) == 0) { mtime = (long long)st.st_mtime; size = (long long)st.st_size; }
     if (mtime == g_upd.mtime && size == g_upd.size && g_upd.last_read && now >= g_upd.last_read && now - g_upd.last_read < 30) return 0;

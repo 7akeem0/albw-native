@@ -223,7 +223,10 @@ static int in_npads;
 static SDL_JoystickID in_active_id;
 static SDL_JoystickID in_fallback_ids[MAX_PADS];
 static int in_nfallback;
-static char in_path_default[512], in_path_loaded[512];
+/* bytes for a config path: a folder as long as the Windows loader allows (ALBW_PATH_MAX, windows/update_check.h:
+ * 1040, a long UTF-8 path under ALBW.exe's UTF-8 code page) and the names joined to it (Codex F4, PR #180) */
+#define IN_PATH_MAX 1280
+static char in_path_default[IN_PATH_MAX], in_path_loaded[IN_PATH_MAX];
 static struct timespec in_mtime_loaded;
 static char in_last_err[1024], in_err_ret[1024];
 /* controllers: edge detection on held state. Start "held" (and SCREEN spoiled) so a MENU / QUIT /
@@ -542,24 +545,27 @@ static void in_load_mapping_db(const char *path) {
     else fprintf(stderr, "input: %d controller mappings from %s\n", n, path);
 }
 
+/* the config folder in buf; NULL when it does not fit */
 static const char *in_config_dir(char *buf, size_t n) {
     const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    if (x && *x) snprintf(buf, n, "%s/albw-port", x);
-    else if (h && *h) snprintf(buf, n, "%s/.config/albw-port", h);
-    else snprintf(buf, n, ".");
-    return buf;
+    int r;
+    if (x && *x) r = snprintf(buf, n, "%s/albw-port", x);
+    else if (h && *h) r = snprintf(buf, n, "%s/.config/albw-port", h);
+    else r = snprintf(buf, n, ".");
+    return r >= 0 && (size_t)r < n ? buf : NULL;
 }
 
 int input_init(void) {
-    char dir[480], db[512];
+    char dir[IN_PATH_MAX], db[IN_PATH_MAX];
     pthread_mutex_lock(&in_mu);
     in_ensure_cfg();
     pthread_mutex_unlock(&in_mu);
     /* the config decides motion / fallback, so load it before opening devices */
     input_load(NULL);
     pthread_mutex_lock(&in_mu);
-    snprintf(db, sizeof db, "%s/gamecontrollerdb.txt", in_config_dir(dir, sizeof dir));
-    in_load_mapping_db(db);
+    const char *cd = in_config_dir(dir, sizeof dir);
+    int dl = cd ? snprintf(db, sizeof db, "%s/gamecontrollerdb.txt", cd) : -1;
+    if (dl >= 0 && (size_t)dl < sizeof db) in_load_mapping_db(db);
     in_load_mapping_db("gamecontrollerdb.txt");
     int n = 0;
     SDL_JoystickID *ids = SDL_GetJoysticks(&n);
@@ -1098,9 +1104,11 @@ const char *input_config_path(void) {
     pthread_mutex_lock(&in_mu);
     if (!in_path_default[0]) {
         const char *env = getenv("ALBW_INPUT_CFG");
-        char dir[480];
-        if (env && *env) snprintf(in_path_default, sizeof in_path_default, "%s", env);
-        else snprintf(in_path_default, sizeof in_path_default, "%s/input.cfg", in_config_dir(dir, sizeof dir));
+        char dir[IN_PATH_MAX];
+        const char *cd = env && *env ? NULL : in_config_dir(dir, sizeof dir);
+        int r = env && *env ? snprintf(in_path_default, sizeof in_path_default, "%s", env)
+              : cd ? snprintf(in_path_default, sizeof in_path_default, "%s/input.cfg", cd) : -1;
+        if (r < 0 || (size_t)r >= sizeof in_path_default) in_path_default[0] = 0;   /* too long: no file (save refuses) */
     }
     pthread_mutex_unlock(&in_mu);
     return in_path_default;
@@ -1371,7 +1379,7 @@ int input_load(const char *path) {
 }
 
 int input_reload(void) {
-    char p[512];
+    char p[IN_PATH_MAX];
     pthread_mutex_lock(&in_mu);
     snprintf(p, sizeof p, "%s", in_path_loaded);
     pthread_mutex_unlock(&in_mu);
@@ -1379,8 +1387,8 @@ int input_reload(void) {
 }
 
 static int in_mkdirs(const char *file) {
-    char d[512];
-    snprintf(d, sizeof d, "%s", file);
+    char d[IN_PATH_MAX];
+    if (snprintf(d, sizeof d, "%s", file) >= (int)sizeof d) { errno = ENAMETOOLONG; return -1; }
     char *slash = strrchr(d, '/');
     if (!slash) return 0;
     *slash = 0;
@@ -1430,7 +1438,7 @@ static int in_sync_parent_dir(const char *path) {
     (void)path;
     return 0;   /* lx_rename uses MOVEFILE_WRITE_THROUGH */
 #else
-    char dir[600];
+    char dir[IN_PATH_MAX];
     if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return 0;
     char *sl = strrchr(dir, '/');
     if (sl) { if (sl == dir) sl[1] = 0; else *sl = 0; }
@@ -1455,8 +1463,9 @@ int input_save(const char *path) {
     pthread_mutex_lock(&in_mu);
     in_ensure_cfg();
     in_last_err[0] = 0;
-    char tmp[640];
-    FILE *f = in_mkdirs(path) ? NULL : in_open_tmp(path, tmp, sizeof tmp);
+    char tmp[IN_PATH_MAX + 32];
+    if (!*path) errno = ENAMETOOLONG;   /* input_config_path(): the folder's path did not fit */
+    FILE *f = !*path || in_mkdirs(path) ? NULL : in_open_tmp(path, tmp, sizeof tmp);
     if (!f) {
         in_err_add("%s: %s", path, strerror(errno));
         pthread_mutex_unlock(&in_mu);

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- ALBW.exe's application manifest, embedded by windows/resources.sh (checked by tools/tests/win_resources_test.sh).
+     activeCodePage UTF-8 (Windows 10 1903 and later): every narrow Win32 and C-library function (getenv, fopen,
+     GetModuleFileNameA, GetOpenFileNameA, CreateProcessA ...) takes and returns UTF-8, as the game's Linux code and
+     SDL3 expect, so a user name or folder outside the system code page works. Older Windows ignores it and keeps
+     the system code page, as before.
+     Left out on purpose: longPathAware (with it and LongPathsEnabled, GetTempPathA / GetTempPathW / GetTempPath2W
+     never return when TMP or TEMP is longer than 260 characters: seen on Windows 11 10.0.26300 with a probe built
+     like ALBW.exe; lx_fmemopen and DLLs in this process ask for the temp path), dpiAware / dpiAwareness (SDL3
+     sets the window's DPI mode; a manifest value would change how the window is scaled), requestedExecutionLevel
+     (it would turn off UAC file virtualization, which an install in a protected folder such as Program Files
+     relies on for its log and saves) and supportedOS (it changes what version checks such as VerifyVersionInfo and
+     some compatibility behaviour report to SDL3.dll and Mesa in this process: untested, so ALBW.exe keeps the
+     behaviour it had without a manifest).
+     C runtime: ALBW.exe links msvcrt.dll (MinGW-w64's default), not the UCRT that Microsoft documents UTF-8
+     support for. The loader's path calls through it (fopen, freopen, _open, _stat64, _access, _mkdir, remove,
+     _unlink) reach the A-version Win32 functions (CreateFileA, GetFileAttributesA, CreateDirectoryA, DeleteFileA,
+     FindFirstFileA), which convert with the process code page; _putenv converts with MultiByteToWideChar(CP_ACP,
+     0, ...). Checked on Windows 11 with a probe built like ALBW.exe: windows/README.md "UTF-8 and the C runtime". -->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity type="win32" name="albw-native.ALBW" version="1.0.0.0"/>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

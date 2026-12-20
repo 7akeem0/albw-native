@@ -749,6 +749,23 @@ static void test_phase2_validators_and_json(void) {
     }
 }
 
+/* a config folder whose UTF-8 path is over 1024 bytes (ALBW.exe's UTF-8 code page): update.prefs is written to
+ * and read back from that folder, not one cut short (the Codex F4 class, PR #180) */
+static void test_long_utf8_cfg_dir(void) {
+    char dir[1200], want[1300];
+    int k = snprintf(dir, sizeof dir, "%s", g_dir);
+    while (k < 1060) {   /* folders of 70 x U+65E5 (210 bytes) */
+        dir[k++] = '/';
+        for (int i = 0; i < 70; i++) { memcpy(dir + k, "\xE6\x97\xA5", 3); k += 3; }
+        dir[k] = 0;
+        CHECK(mkdir(dir, 0755) == 0);
+    }
+    snprintf(want, sizeof want, "%s/update.prefs", dir);
+    update_ui_init(dir, "0.2.30");
+    CHECK(update_ui_skip(0) == 0);
+    CHECK(access(want, R_OK) == 0);
+}
+
 int main(void) {
     snprintf(g_dir, sizeof g_dir, "/tmp/albw_upd_test_XXXXXX");
     if (!mkdtemp(g_dir)) { perror("mkdtemp"); return 2; }
@@ -762,6 +779,7 @@ int main(void) {
     test_layout_roundtrip();
     test_ui();
     test_phase2_validators_and_json();
+    test_long_utf8_cfg_dir();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
     if (system(cmd)) fprintf(stderr, "cleanup of %s failed\n", g_dir);

@@ -282,6 +282,29 @@ static void test_language_cycle(void) {
     CHECK(layout_language_next(6, 1, 1) == 7);
 }
 
+/* a config folder whose UTF-8 path is over 1024 bytes (ALBW.exe's UTF-8 code page, a long non-ASCII profile):
+ * layout.cfg's default path and the folders made for it are the whole path (the Codex F4 class, PR #180) */
+static void test_long_utf8_config_dir(const char *dir) {
+    char xdg[1100], want[1200];
+    int k = snprintf(xdg, sizeof xdg, "%s", dir);
+    while (k < 1000) {   /* folders of 70 x U+65E5 (210 bytes) */
+        xdg[k++] = '/';
+        for (int i = 0; i < 70; i++) { memcpy(xdg + k, "\xE6\x97\xA5", 3); k += 3; }
+        xdg[k] = 0;
+    }
+    snprintf(want, sizeof want, "%s/albw-port/layout.cfg", xdg);
+    CHECK(strlen(want) > 1024);
+    setenv("XDG_CONFIG_HOME", xdg, 1);
+    unsetenv("ALBW_LAYOUT_CFG");
+    CHECK(!strcmp(layout_default_path(), want));
+    LayoutConfig c, back;
+    layout_defaults(&c);
+    CHECK(layout_save(&c, NULL) == 0);
+    CHECK(access(want, R_OK) == 0);
+    CHECK(layout_load(&back, NULL) == 0);
+    unsetenv("XDG_CONFIG_HOME");
+}
+
 int main(void) {
     test_file_select();
     char dir[] = "/tmp/albw_layout_test.XXXXXX";
@@ -292,6 +315,7 @@ int main(void) {
     test_qol_keys(dir);
     test_frame_rate(dir);
     test_language_cycle();
+    test_long_utf8_config_dir(dir);
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);

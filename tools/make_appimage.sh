@@ -12,8 +12,8 @@
 #     install when they are missing).
 # The AppImage holds compiled game code: share it only as far as you would share the build.
 #
-# appimagetool is downloaded once into build/appimage-tools/ (from github.com/AppImage/appimagetool);
-# it needs the `file` command.
+# appimagetool is downloaded once into build/appimage-tools/: a tagged release of github.com/AppImage/appimagetool
+# (APPIMAGETOOL_VER), checked against its SHA-256 before every use; it needs the `file` command.
 # Running the AppImage needs FUSE (libfuse2 or fuse3); without it:
 #   ./ALBW-native-x86_64.AppImage --appimage-extract-and-run [--rom ...]
 set -euo pipefail
@@ -26,15 +26,23 @@ OUT=${1:-build/ALBW-native-x86_64.AppImage}
 [[ -f build/albw.ssmap ]] || echo "warning: build/albw.ssmap missing (save states will not load)"
 
 # appimagetool (x86_64 runtime: the launcher runs natively, then starts the 32-bit game)
+# Pinned: the release that builds the shipped AppImage must not change under us. To move to a newer release, set
+# the version and the asset's SHA-256 together (GitHub lists it as the asset's digest; check with sha256sum).
 TOOLS=build/appimage-tools
-TOOL=$TOOLS/appimagetool-x86_64.AppImage
-if [[ ! -x $TOOL ]]; then
+APPIMAGETOOL_VER=1.9.1
+APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+TOOL=$TOOLS/appimagetool-$APPIMAGETOOL_VER-x86_64.AppImage
+if ! echo "$APPIMAGETOOL_SHA256  $TOOL" | sha256sum -c --status 2>/dev/null; then
     mkdir -p $TOOLS
-    echo "== downloading appimagetool"
-    curl -fL --retry 3 -o $TOOL.part \
-        https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod +x $TOOL.part && mv $TOOL.part $TOOL
+    echo "== downloading appimagetool $APPIMAGETOOL_VER"
+    rm -f $TOOL
+    curl -fL --retry 3 -o $TOOL.part "$APPIMAGETOOL_URL" || { rm -f $TOOL.part; echo "appimagetool download failed: $APPIMAGETOOL_URL"; exit 1; }
+    echo "$APPIMAGETOOL_SHA256  $TOOL.part" | sha256sum -c --status \
+        || { rm -f $TOOL.part; echo "appimagetool $APPIMAGETOOL_VER: checksum mismatch (expected $APPIMAGETOOL_SHA256)"; exit 1; }
+    mv $TOOL.part $TOOL
 fi
+chmod +x $TOOL
 
 # the start-up stub: the AppImage runtime that unpacks and runs where it cannot mount, as inside the
 # container Steam starts games in (tools/build_appimage_runtime.sh, which builds it with podman / docker).
