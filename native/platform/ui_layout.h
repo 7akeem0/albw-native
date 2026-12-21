@@ -187,6 +187,14 @@ enum { UI_NE_LATIN, UI_NE_LATIN_SWITCH, UI_NE_ARABIC };
  * name only in Arabic (blank in any other language; the save keeps it). The short one is for narrow panels. */
 #define UI_NE_NOTE_AR       "Arabic names show only in Arabic"
 #define UI_NE_NOTE_AR_SHORT "Shown only in Arabic"
+/* Name Entry's action buttons' labels (menu.c ne_draw). The letter switch names the other keypad: "ABC" on the Arabic
+ * letters; on the Latin ones Arabic "عربي", here in visual order (rtl_visual_line: native/arabic/test.cpp checks). */
+#define UI_NE_BTN_SPACE   "Space"
+#define UI_NE_BTN_DELETE  "Delete"
+#define UI_NE_BTN_CANCEL  "Cancel"
+#define UI_NE_BTN_OK      "OK"
+#define UI_NE_BTN_LATIN   "ABC"
+#define UI_NE_BTN_ARABIC_VIS { 0xFEF2, 0xFE91, 0xFEAE, 0xFECB }
 /* Name Entry's legend in its hint line (ui_ne_legend; ui_layout_test checks that it fits the hint whole at 10 px
  * or more with every controller's button names at every UI scale and on the compact viewports): %s confirm, cancel
  * and, with the Arabic letters, alt. The middle one drops "Pad:". The last one with a controller drops the keys
@@ -244,6 +252,10 @@ void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);   /* UI_NE_LATIN
 /* pad_names: the connected controller's button names for the legend (confirm, cancel, alt; input_menu_labels),
  * NULL with none: they decide whether the hint takes two lines (hint_lines) */
 void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page, const char *const *pad_names);
+/* The size Name Entry's action buttons' labels are drawn at (centred), from px: with the letter switch's five
+ * buttons the largest up to px at which every label (the switch's both) fits its button; the Latin page's four
+ * keep px (round 3 Q2) */
+float ui_ne_button_px(const UiNeLayout *l, float px);
 
 UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my);
 

@@ -3398,31 +3398,31 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
         }
     }
 
+    float bpx = ui_ne_button_px(&g_ne_layout, kpx);   /* five buttons: the labels fit them (round 3 Q2) */
     if (g_ne_layout.lang_btn.w > 0.0f) {   /* names the other keypad: "ABC" / "عربي" */
         UiRect r = g_ne_layout.lang_btn;
         ui_round_rect(r, 6.0f * dp, UI_COL_SURFACE_ALT);
         ui_round_rect_outline(r, 6.0f * dp, 1.0f * dp, UI_COL_GOLD);
         if (g_ne_page == UI_NE_ARABIC) {
-            ui_text_centered_y(r, 0, 2.0f, kpx, UI_COL_GOLD, "ABC");
+            ui_text_centered_y(r, 0, 2.0f, bpx, UI_COL_GOLD, UI_NE_BTN_LATIN);
         } else {
-            static const uint16_t arabi[] = { 0x0639, 0x0631, 0x0628, 0x064A };
-            uint16_t vis[8];
-            int rtl, nv = rtl_visual_line(arabi, 4, vis, 8, &rtl);
-            ui_text_u16(r.x + (r.w - ui_text_u16_width(vis, nv, kpx)) * 0.5f, ui_baseline_center_y(r, kpx), kpx,
+            static const uint16_t vis[] = UI_NE_BTN_ARABIC_VIS;   /* visual order, as ui_ne_button_px measures */
+            int nv = (int)(sizeof vis / sizeof vis[0]);
+            ui_text_u16(r.x + (r.w - ui_text_u16_width(vis, nv, bpx)) * 0.5f, ui_baseline_center_y(r, bpx), bpx,
                         UI_COL_GOLD, vis, nv);
         }
     }
 
     ui_round_rect(g_ne_layout.space_btn, 6.0f * dp, UI_COL_SURFACE_ALT);
-    ui_text_centered_y(g_ne_layout.space_btn, 0, 2.0f, kpx, UI_COL_INK_MUTED, "Space");
+    ui_text_centered_y(g_ne_layout.space_btn, 0, 2.0f, bpx, UI_COL_INK_MUTED, UI_NE_BTN_SPACE);
     ui_round_rect(g_ne_layout.del_btn, 6.0f * dp, UI_COL_SURFACE_ALT);
-    ui_text_centered_y(g_ne_layout.del_btn, 0, 2.0f, kpx, UI_COL_CRIMSON, "Delete");
+    ui_text_centered_y(g_ne_layout.del_btn, 0, 2.0f, bpx, UI_COL_CRIMSON, UI_NE_BTN_DELETE);
     ui_round_rect(g_ne_layout.cancel_btn, 6.0f * dp, UI_COL_SURFACE);
     ui_round_rect_outline(g_ne_layout.cancel_btn, 6.0f * dp, 1.0f * dp, UI_COL_BORDER);
-    ui_text_centered_y(g_ne_layout.cancel_btn, 0, 2.0f, kpx, UI_COL_INK_MUTED, "Cancel");
+    ui_text_centered_y(g_ne_layout.cancel_btn, 0, 2.0f, bpx, UI_COL_INK_MUTED, UI_NE_BTN_CANCEL);
     ui_round_rect(g_ne_layout.ok_btn, 6.0f * dp, UI_COL_EMERALD_SOFT);
     ui_round_rect_outline(g_ne_layout.ok_btn, 6.0f * dp, 1.1f * dp, UI_COL_EMERALD);
-    ui_text_centered_y(g_ne_layout.ok_btn, 0, 2.0f, kpx, UI_COL_EMERALD, "OK");
+    ui_text_centered_y(g_ne_layout.ok_btn, 0, 2.0f, bpx, UI_COL_EMERALD, UI_NE_BTN_OK);
 
     if (g_ne_layout.hint.h > 0.0f) {   /* with the Arabic letters, Tab / the alternate button switch the keypad */
         char padleg[200];

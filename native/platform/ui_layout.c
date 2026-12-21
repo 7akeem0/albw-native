@@ -1018,3 +1018,27 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
         out->hint = (UiRect){ px + pad, ky + kh + hint_gap, inner_w, hint_h };
     out->hint_lines = hint_lines;
 }
+
+/* round 3 Q2: at 300x400, 150% the five buttons were 44.4 px wide and "Delete" and "Cancel" at 18 px overlapped by
+ * 7.2 px; one size for every label (the switch's both, so it holds across a page switch), each within 2 px a side */
+UI_NOINLINE float ui_ne_button_px(const UiNeLayout *l, float px) {
+    if (l->lang_btn.w <= 0.0f) return px;   /* the Latin page's four: master's */
+    static const uint16_t arabic[] = UI_NE_BTN_ARABIC_VIS;
+    float ar_em = 0.0f;
+    for (size_t i = 0; i < sizeof arabic / sizeof arabic[0]; i++) {
+        const UiGlyph *g = ui_font_ar_glyph(arabic[i]);
+        ar_em += g ? g->adv : ui_font_glyph(arabic[i])->adv;
+    }
+    const struct { const char *s; UiRect r; } b[5] = {
+        { UI_NE_BTN_LATIN, l->lang_btn }, { UI_NE_BTN_SPACE, l->space_btn }, { UI_NE_BTN_DELETE, l->del_btn },
+        { UI_NE_BTN_CANCEL, l->cancel_btn }, { UI_NE_BTN_OK, l->ok_btn },
+    };
+    float fit = px;
+    for (int i = 0; i < 5; i++) {
+        float em = ui_text_width(b[i].s, 1.0f);   /* widths scale with the size */
+        if (i == 0) em = ui_maxf(em, ar_em);
+        float avail = ui_maxf(b[i].r.w - 4.0f, b[i].r.w * 0.5f);
+        if (em > 0.0f && em * fit > avail) fit = avail / em * 0.995f;
+    }
+    return fit;
+}

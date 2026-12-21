@@ -184,6 +184,9 @@ static void overlay_line() {
     // form (U+FBE8 / U+FBE9), and a name typed here must look the same in the game
     overlay(u"ىب", 1, {0xFE8F, 0xFEEF});
     overlay(u"بىب", 1, {0xFE8F, 0xFEF0, 0xFE91});
+    // Name Entry's letter switch, "Arabic": ui_layout.h UI_NE_BTN_ARABIC_VIS, which menu.c draws and
+    // ui_ne_button_px measures (Codex review round 3 Q2)
+    overlay(u"عربي", 1, {0xFEF2, 0xFE91, 0xFEAE, 0xFECB});
     u16 out[4];
     assert(rtl_visual_line((const u16*)u"هشام", 4, out, 2, 0) == 2 && out[0] == 0xFEE1 && out[1] == 0xFE8E);
     assert(rtl_visual_line(0, 4, out, 4, 0) == 0);

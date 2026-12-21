@@ -742,6 +742,86 @@ static void test_name_entry_actions_on_screen(void) {
     CHECK(bad == 0);
 }
 
+/* Codex review round 3 Q2: with the letter switch the action row has five buttons. At 300x400, 150% "Delete"
+ * (55.4 px) and "Cancel" (59.8 px) at 18 px overlapped by 7.2 px in buttons 44.4 px wide. Each label, centred at
+ * ui_ne_button_px as menu.c ne_draw draws it, lies inside its button and clear of its neighbours; the Latin page's
+ * four keep master's size. */
+static float ne_label_width(int b, int page, float px) {
+    static const char *const s[5] = { UI_NE_BTN_LATIN, UI_NE_BTN_SPACE, UI_NE_BTN_DELETE, UI_NE_BTN_CANCEL,
+                                      UI_NE_BTN_OK };
+    if (b == 0 && page == UI_NE_LATIN_SWITCH) {   /* "Arabic" on the Latin letters: the Arabic atlas' glyphs */
+        static const uint16_t ar[] = UI_NE_BTN_ARABIC_VIS;
+        float w = 0.0f;
+        for (size_t i = 0; i < sizeof ar / sizeof ar[0]; i++) {
+            const UiGlyph *g = ui_font_ar_glyph(ar[i]);
+            CHECK(g != NULL);
+            if (g) w += g->adv * px;
+        }
+        return w;
+    }
+    return ui_text_width(s[b], px);
+}
+
+/* 1 where every label of the page's action row fits as above; *text: the label bounds, for a report */
+static int ne_labels_fit(const UiMetrics *m, int page, char *text, size_t n) {
+    UiNeLayout l;
+    ui_ne_layout_compute_page(&l, m, page, NULL);
+    float kpx = m->scale * 12.0f > 12.0f ? m->scale * 12.0f : 12.0f;   /* menu.c ne_draw */
+    float bpx = ui_ne_button_px(&l, kpx);
+    if (page == UI_NE_LATIN) return bpx == kpx;
+    const UiRect r[5] = { l.lang_btn, l.space_btn, l.del_btn, l.cancel_btn, l.ok_btn };
+    float x0[5], x1[5];
+    int ok = 1;
+    for (int b = 0; b < 5; b++) {
+        float w = ne_label_width(b, page, bpx);
+        x0[b] = r[b].x + (r[b].w - w) * 0.5f;
+        x1[b] = x0[b] + w;
+        if (x0[b] < r[b].x || x1[b] > r[b].x + r[b].w) ok = 0;
+        if (b && x0[b] < x1[b - 1]) ok = 0;
+    }
+    if (!ok)
+        snprintf(text, n, "at %.2f px: %.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f, "
+                 "%.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f", bpx, x0[0], x1[0], r[0].x, r[0].x + r[0].w,
+                 x0[1], x1[1], r[1].x, r[1].x + r[1].w, x0[2], x1[2], r[2].x, r[2].x + r[2].w, x0[3], x1[3], r[3].x,
+                 r[3].x + r[3].w, x0[4], x1[4], r[4].x, r[4].x + r[4].w);
+    return ok;
+}
+
+static void test_name_entry_action_labels_fit(void) {
+    static const float pds[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+    static const int scales[] = { 80, 100, 125, 150 };
+    int bad = 0;
+    char text[400];
+    for (size_t i = 0; i <= NE_VIEWS; i++) {   /* and Codex's 300x400, 150% */
+        UiMetrics m;
+        if (i < NE_VIEWS) ne_view_metrics(&m, i);
+        else ui_compute_metrics(&m, 300, 400, 1.0f, 1.0f, 150, 0, 0, 0, 0, 0, 0);
+        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
+            if (!ne_labels_fit(&m, page, text, sizeof text)) {
+                fprintf(stderr, "action labels (%dx%d @%.3g %d%%, page %d) %s\n", m.fb_w, m.fb_h,
+                        i < NE_VIEWS ? ne_views[i].pd : 1.0f, i < NE_VIEWS ? ne_views[i].scale : 150, page, text);
+                bad++;
+            }
+    }
+    for (int w = 80; w <= 2600; w += w < 480 ? 8 : 74)
+        for (int h = 80; h <= 2600; h += h < 480 ? 50 : 212)
+            for (size_t a = 0; a < sizeof pds / sizeof pds[0]; a++)
+                for (size_t s = 0; s < sizeof scales / sizeof scales[0]; s++)
+                    for (int touch = 0; touch <= 1; touch++) {
+                        UiMetrics m;
+                        ui_compute_metrics(&m, w, h, pds[a], 1.0f, scales[s], touch, 0, 0, 0, 0, 0);
+                        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
+                            if (!ne_labels_fit(&m, page, text, sizeof text)) {
+                                if (bad < 8)
+                                    fprintf(stderr, "action labels (%dx%d @%.3g %d%% touch %d, page %d) %s\n", w, h,
+                                            pds[a], scales[s], touch, page, text);
+                                bad++;
+                            }
+                    }
+    if (bad) fprintf(stderr, "action labels overlapping or outside their buttons: %d case(s)\n", bad);
+    CHECK(bad == 0);
+}
+
 /* Round 2 verifier N1: with no controller the Latin page draws the keyboard legend, which fits one hint line or,
  * on the narrowest windows, cannot be split (no ", "), so narrow windows keep master's (9d00a063) layout: no second
  * hint line taken from the keys' height. The values are master's ui_ne_layout_compute at these viewports. */
@@ -799,6 +879,7 @@ int main(void) {
     test_name_entry_legend_compact();
     test_name_entry_note_compact();
     test_name_entry_actions_on_screen();
+    test_name_entry_action_labels_fit();
     test_name_entry_latin_no_pad_matches_master();
     test_name_entry_legend_split_balanced();
     char cmd[600];
