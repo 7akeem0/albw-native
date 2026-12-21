@@ -2,7 +2,8 @@
  * Font: Noto Kufi Arabic (SIL Open Font License 1.1, packaging/licenses/NotoKufiArabic-OFL.txt).
  * The Arabic letters' presentation forms for the Name Entry overlay, drawn as the font's own contextual
  * glyphs (its GSUB, through HarfBuzz). Keys: Arabic Presentation Forms-B code points (U+FE80..U+FEFC) and
- * alef maksura's initial and medial forms (U+FBE8, U+FBE9: rtl_core.h, an alef maksura inside a word).
+ * alef maksura's initial and medial forms (U+FBE8, U+FBE9), unused: rtl_core.h gives alef maksura only its
+ * isolated and final forms, as the game's fonts have no others.
  * Atlas: 512x512 single-channel SDF (27px em, pxrange=4, padding=2), R = G = B = A.
  * Payload: one LZ4-block plane, 42776 B (raw 262144 B).
  */

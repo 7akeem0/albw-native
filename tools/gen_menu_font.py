@@ -435,7 +435,7 @@ def arabic_items() -> list[tuple[int, str]]:
     zwj = "\u200d"
     context = {"<isolated>": "{}", "<final>": zwj + "{}", "<initial>": "{}" + zwj, "<medial>": zwj + "{}" + zwj}
     items = []
-    # rtl_core.h gives alef maksura inside a word its Presentation Forms-A initial and medial forms
+    # alef maksura's Presentation Forms-A initial and medial forms are drawn too, though rtl_core.h no longer uses them
     for cp in [0xFBE8, 0xFBE9, *range(0xFE80, 0xFEFD)]:
         d = unicodedata.decomposition(chr(cp)).split()
         if len(d) < 2 or d[0] not in context:
@@ -495,7 +495,8 @@ def main_arabic(font_arg: str | None, preview_path: str | None):
         " * Font: Noto Kufi Arabic (SIL Open Font License 1.1, packaging/licenses/NotoKufiArabic-OFL.txt).",
         " * The Arabic letters' presentation forms for the Name Entry overlay, drawn as the font's own contextual",
         " * glyphs (its GSUB, through HarfBuzz). Keys: Arabic Presentation Forms-B code points (U+FE80..U+FEFC) and",
-        " * alef maksura's initial and medial forms (U+FBE8, U+FBE9: rtl_core.h, an alef maksura inside a word).",
+        " * alef maksura's initial and medial forms (U+FBE8, U+FBE9), unused: rtl_core.h gives alef maksura only its",
+        " * isolated and final forms, as the game's fonts have no others.",
         f" * Atlas: {AR_ATLAS_W}x{AR_ATLAS_H} single-channel SDF ({EM_SIZE}px em, pxrange={PX_RANGE}, "
         f"padding={OUTER_PADDING}), R = G = B = A.",
         f" * Payload: one LZ4-block plane, {len(compressed)} B (raw {len(plane)} B).",
