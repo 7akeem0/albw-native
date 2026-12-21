@@ -246,16 +246,17 @@ UI_NOINLINE int ui_fit_line(const char *const *s, int n, float px, float min_px,
     return n - 1;
 }
 
-/* s split after its last ", " that leaves both lines within max_w at px: the length of the first line (with the
- * comma), else -1 */
+/* s split after the ", " that leaves both lines within max_w at px, the longer one the shortest: the length of
+ * the first line (with the comma), else -1 */
 static int ui_ne_split2(const char *s, float px, float max_w) {
     int best = -1;
+    float best_w = max_w;
     for (const char *p = strstr(s, ", "); p; p = strstr(p + 2, ", ")) {
         int cut = (int)(p - s) + 1;
-        if (ui_text_width_n(s, cut, px) > max_w) break;
-        best = cut;
+        float w = ui_maxf(ui_text_width_n(s, cut, px), ui_text_width(s + cut + 1, px));
+        if (w <= best_w) best = cut, best_w = w;
     }
-    return best >= 0 && ui_text_width(s + best + 1, px) <= max_w ? best : -1;
+    return best;
 }
 
 UI_NOINLINE int ui_ne_legend(char *buf, size_t n, int arabic, int pad, const char *confirm, const char *cancel,
