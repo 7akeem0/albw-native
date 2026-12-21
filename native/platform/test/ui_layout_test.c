@@ -699,6 +699,21 @@ static void test_name_entry_latin_no_pad_matches_master(void) {
         }
 }
 
+/* Round 2 R2 follow-up (470c44b5; verifier N2): a two-line legend splits at the comma that leaves its longer line
+ * the shortest, not at the last comma whose first line fits (here "..., Left/Circle del," / "Triangle Letters,
+ * Start OK") */
+static void test_name_entry_legend_split_balanced(void) {
+    char buf[200];
+    float fpx = 0.0f;
+    int lines = 0;
+    int v = ui_ne_legend(buf, sizeof buf, 1, 1, "Cross", "Circle", "Triangle", 11.0f, 326.0f, 2, &fpx, &lines);
+    const char *want = "Up/Down letter, Right/Cross add,\nLeft/Circle del, Triangle Letters, Start OK";
+    if (v != 2 || lines != 2 || strcmp(buf, want))
+        fprintf(stderr, "Arabic PlayStation legend in 326 px: legend %d, %d lines at %.2f px:\n%s\n", v, lines, fpx,
+                buf);
+    CHECK(v == 2 && lines == 2 && !strcmp(buf, want) && fpx >= 10.0f);
+}
+
 int main(void) {
     char dir[] = "/tmp/albw_ui_layout_test.XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
@@ -711,6 +726,7 @@ int main(void) {
     test_name_entry_legend_compact();
     test_name_entry_note_compact();
     test_name_entry_latin_no_pad_matches_master();
+    test_name_entry_legend_split_balanced();
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);
