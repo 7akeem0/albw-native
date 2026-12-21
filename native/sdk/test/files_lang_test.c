@@ -304,6 +304,16 @@ static void arabic(const char *scratch, int usa) {
     assert(!albw_arabic && !vrom.active);
     refuse_arabic = 0;
     unmount();
+
+    /* the other release's region archives in place of this ROM's (only a rebuilt RomFS has them): their recipes are
+     * not this ROM's, so its own count is not met and the game stays in English (Codex review F1) */
+    make_romfs(scratch, usa ? "EU" : "US");
+    rom.usa = usa;
+    albw_arabic = 1;
+    vrom_init_locked();
+    assert(!albw_arabic && !vrom.active);
+    unmount();
+    make_romfs(scratch, usa ? "US" : "EU");
     albw_files_lang = FILES_LANG_CHINESE;
 }
 

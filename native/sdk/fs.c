@@ -734,7 +734,10 @@ static int vrom_walk_locked(VromWalkCtx *ctx, uint32_t dir, size_t rel_len, int 
                 if (rr < 0 || (size_t)rr >= sizeof ctx->rel - rel_len) {
                     fs_warn("romfs override: skipping file (relative path too long)");
                 } else {
-                    size_t n = albw_arabic ? arabic_archive_size(ctx->rel) : 0;
+                    /* only this ROM's region folders (and the shared ones) count toward its archives: the other
+                     * release's EU... or US... in a rebuilt RomFS must not stand in for one of this ROM's */
+                    size_t n = albw_arabic && strncmp(ctx->rel, rom.usa ? "EU" : "US", 2) ?
+                               arabic_archive_size(ctx->rel) : 0;
                     if (n) {
                         if (translate_file(ctx, e, n)) {
                             fs_warn("Arabic archive mismatch (or out of memory): %s", ctx->rel);
