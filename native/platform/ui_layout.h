@@ -174,8 +174,8 @@ typedef struct {
     UiRect note;           /* UI_NE_NOTE_AR, right of the title, else in its own row under it (where the title row
                             * cannot hold the short note at 9 px); zero size on UI_NE_LATIN */
     UiRect hint;
-    int    hint_lines;     /* 2 where the shortest controller legend (ui_ne_legend) with the longest button names
-                            * cannot fit one line at 10 px: the hint is two lines tall; else 1 */
+    int    hint_lines;     /* 2 where the last legend ui_ne_legend draws (the controller's, with its button names;
+                            * the keys' with none) cannot fit one line at 10 px: the hint is two lines tall; else 1 */
 } UiNeLayout;
 
 /* Name Entry keypads: Latin only (no switch key), Latin or Arabic letters with the switch key */
@@ -238,8 +238,10 @@ void ui_workspace_compute(UiWorkspaceLayout *wl, const UiMetrics *m,
                           const UiRowSpec *specs, int row_count,
                           float scroll_y, int preview_mask);
 
-void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);   /* UI_NE_LATIN */
-void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page);
+void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);   /* UI_NE_LATIN, no controller */
+/* pad_names: the connected controller's button names for the legend (confirm, cancel, alt; input_menu_labels),
+ * NULL with none: they decide whether the hint takes two lines (hint_lines) */
+void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page, const char *const *pad_names);
 
 UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my);
 

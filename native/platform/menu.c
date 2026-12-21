@@ -3329,7 +3329,12 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
     SDL_Window *tw = menu_window();
     UiMetrics m;
     ui_get_window_metrics(tw, ww, wh, &m);
-    ui_ne_layout_compute_page(&g_ne_layout, &m, g_ne_arabic_ok ? g_ne_page : UI_NE_LATIN);
+    InputMenuLabels L;
+    uint32_t pad_id = input_active_pad(NULL, 0);   /* none: the legend keeps the keyboard's keys (round 2 R1) */
+    input_menu_labels(pad_id, &L);
+    const char *const pad_names[3] = { L.confirm, L.cancel, L.alt };   /* the hint's lines follow the legend (N1) */
+    ui_ne_layout_compute_page(&g_ne_layout, &m, g_ne_arabic_ok ? g_ne_page : UI_NE_LATIN,
+                              pad_id ? pad_names : NULL);
     float dp = m.scale;
 
     if (!ui_begin(ww, wh)) return;
@@ -3421,12 +3426,9 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
 
     if (g_ne_layout.hint.h > 0.0f) {   /* with the Arabic letters, Tab / the alternate button switch the keypad */
         char padleg[200];
-        InputMenuLabels L;
         float lpx = hpx;
         int lines = 1;
-        uint32_t pad = input_active_pad(NULL, 0);   /* none: the legend keeps the keyboard's keys (round 2 R1) */
-        input_menu_labels(pad, &L);
-        ui_ne_legend(padleg, sizeof padleg, g_ne_arabic_ok, pad != 0, L.confirm, L.cancel, L.alt, hpx,
+        ui_ne_legend(padleg, sizeof padleg, g_ne_arabic_ok, pad_id != 0, L.confirm, L.cancel, L.alt, hpx,
                      g_ne_layout.hint.w, g_ne_layout.hint_lines, &lpx, &lines);
         UiRect r = g_ne_layout.hint;
         char *nl = lines == 2 ? strchr(padleg, '\n') : NULL;

@@ -871,27 +871,22 @@ UI_NOINLINE float ui_workspace_ensure_visible(const UiWorkspaceLayout *wl, int r
     return ui_clampf(scroll_y, 0.0f, wl->max_scroll_y);
 }
 
-/* the widest last legend (ui_ne_legend) at px: the keys, or the pad's with every controller's button names
- * (input.c in_label_text) */
-static float ui_ne_last_legend_w(int arabic, float px) {
-    static const char *const names[][3] = {
-        { "A", "B", "Y" }, { "B", "A", "X" }, { "Cross", "Circle", "Triangle" }, { "Circle", "Cross", "Square" },
-    };
-    float w = ui_text_width(arabic ? UI_NE_LEGEND_AR_KEYS : UI_NE_LEGEND_KEYS, px);
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-        char b[200];
-        if (arabic) snprintf(b, sizeof b, UI_NE_LEGEND_AR_PAD, names[i][0], names[i][1], names[i][2]);
-        else snprintf(b, sizeof b, UI_NE_LEGEND_PAD, names[i][0], names[i][1]);
-        w = ui_maxf(w, ui_text_width(b, px));
-    }
-    return w;
+/* the last legend ui_ne_legend draws, at px: with no controller (pad NULL) the keys', else the pad's with its
+ * button names (confirm, cancel, alt) */
+static float ui_ne_last_legend_w(int arabic, const char *const *pad, float px) {
+    if (!pad) return ui_text_width(arabic ? UI_NE_LEGEND_AR_KEYS : UI_NE_LEGEND_KEYS, px);
+    char b[200];
+    if (arabic) snprintf(b, sizeof b, UI_NE_LEGEND_AR_PAD, pad[0], pad[1], pad[2]);
+    else snprintf(b, sizeof b, UI_NE_LEGEND_PAD, pad[0], pad[1]);
+    return ui_text_width(b, px);
 }
 
 UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
-    ui_ne_layout_compute_page(out, m, UI_NE_LATIN);
+    ui_ne_layout_compute_page(out, m, UI_NE_LATIN, NULL);
 }
 
-UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page) {
+UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page,
+                                           const char *const *pad_names) {
     static const uint16_t NE_ROWS[2][5][16] = {
         {
             u"ABCDEFGHIJKLM",
@@ -939,8 +934,9 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     float bot_pad   = (short_h ? 6.0f  : 8.0f)  * dp;
     float inner_w   = ui_maxf(pw - pad * 2.0f, 20.0f);
 
-    /* round 2 R2: two hint lines where the last legend cannot fit one at 10 px */
-    int hint_lines = show_hint && ui_ne_last_legend_w(has_switch, 10.0f) > inner_w ? 2 : 1;
+    /* round 2 R2: two hint lines where the last legend drawn (with this controller's names, or the keys' with none)
+     * cannot fit one at 10 px; with no controller the keys' fits, and the keys keep master's height (verifier N1) */
+    int hint_lines = show_hint && ui_ne_last_legend_w(has_switch, pad_names, 10.0f) > inner_w ? 2 : 1;
     hint_h *= (float)hint_lines;
     /* round 2 R3: the note in its own row under the title where the title row (after the title at menu.c ne_draw's
      * size and a gap) cannot hold the short one at 9 px */

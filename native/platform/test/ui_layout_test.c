@@ -377,7 +377,7 @@ static void test_responsive_breakpoints_and_hit(void) {
             /* with the Arabic letters: the switch key in front of the four buttons, same rows */
             for (int page = UI_NE_LATIN_SWITCH; page <= UI_NE_ARABIC; page++) {
                 UiNeLayout al;
-                ui_ne_layout_compute_page(&al, &nm, page);
+                ui_ne_layout_compute_page(&al, &nm, page, NULL);
                 CHECK(rect_inside(al.outer, vp));
                 CHECK(al.nkeys == (page == UI_NE_ARABIC ? 51 : 67));
                 for (int k = 0; k < al.nkeys; k++) {
@@ -395,7 +395,7 @@ static void test_responsive_breakpoints_and_hit(void) {
                 if (al.hint_lines == nl.hint_lines && al.note.y == al.title.y)
                     CHECK(al.outer.h == nl.outer.h && al.ok_btn.y == nl.ok_btn.y);
                 UiNeLayout sw;   /* both Arabic-language pages: one layout */
-                ui_ne_layout_compute_page(&sw, &nm, UI_NE_LATIN_SWITCH);
+                ui_ne_layout_compute_page(&sw, &nm, UI_NE_LATIN_SWITCH, NULL);
                 CHECK(al.outer.h == sw.outer.h && al.ok_btn.y == sw.ok_btn.y && al.hint.h == sw.hint.h);
                 if (page == UI_NE_ARABIC) {
                     /* alef .. zay from the right; hamza ends the third row; the digits row as on the Latin keypad */
@@ -521,11 +521,11 @@ static void test_name_entry_legend_fits(void) {
             UiMetrics m;
             ui_compute_metrics(&m, sizes[s][0], sizes[s][1], 1.0f, 1.0f, scales[u], 0, 0, 0, 0, 0, 0);
             float px = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;   /* menu.c: uid_maxf(11.0f * dp, 11.0f) */
-            for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++) {
-                UiNeLayout l;
-                ui_ne_layout_compute_page(&l, &m, page);
-                CHECK(l.hint.h > 0.0f);
+            for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
                 for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+                    UiNeLayout l;
+                    ui_ne_layout_compute_page(&l, &m, page, k ? names[k] : NULL);
+                    CHECK(l.hint.h > 0.0f);
                     char buf[200];
                     float fpx = 0.0f;
                     int lines = 0;
@@ -541,7 +541,6 @@ static void test_name_entry_legend_fits(void) {
                         bad++;
                     }
                 }
-            }
         }
     CHECK(bad == 0);
 }
@@ -559,7 +558,7 @@ static void test_name_entry_note_fits(void) {
             float hpx = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;
             for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++) {
                 UiNeLayout l;
-                ui_ne_layout_compute_page(&l, &m, page);
+                ui_ne_layout_compute_page(&l, &m, page, NULL);
                 if (page == UI_NE_LATIN) { CHECK(l.note.w == 0.0f); continue; }   /* Latin only: no note */
                 float w = ui_text_width(UI_NE_NOTE_AR, hpx);
                 if (w > l.note.w) fprintf(stderr, "note %.1f px > %.1f px (%dx%d, %d%%)\n", w, l.note.w, sizes[s][0], sizes[s][1], scales[u]);
@@ -571,7 +570,7 @@ static void test_name_entry_note_fits(void) {
     UiMetrics m;
     ui_compute_metrics(&m, 1080, 2400, 2.625f, 1.0f, 150, 1, 1, 0, 0, 0, 0);
     UiNeLayout l;
-    ui_ne_layout_compute_page(&l, &m, UI_NE_ARABIC);
+    ui_ne_layout_compute_page(&l, &m, UI_NE_ARABIC, NULL);
     static const char *const note[2] = { UI_NE_NOTE_AR, UI_NE_NOTE_AR_SHORT };
     float hpx = m.scale * 11.0f, npx = 0.0f;
     int k = ui_fit_line(note, 2, hpx, 9.0f, l.note.w, &npx);
@@ -609,15 +608,16 @@ static void test_name_entry_legend_compact(void) {
         ne_view_metrics(&m, i);
         float px = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;
         UiRect vp = { m.safe_l, m.safe_t, (float)m.fb_w - m.safe_l - m.safe_r, (float)m.fb_h - m.safe_t - m.safe_b };
-        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++) {
-            UiNeLayout l;
-            ui_ne_layout_compute_page(&l, &m, page);
-            CHECK(rect_inside(l.outer, vp) && rect_inside(l.ok_btn, l.outer));
-            CHECK(page != UI_NE_LATIN || l.hint_lines == 1);
-            if (l.hint.h <= 0.0f) continue;
-            hints++;
-            CHECK(rect_inside(l.hint, l.outer) && l.hint.y >= l.ok_btn.y + l.ok_btn.h);
+        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
             for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+                UiNeLayout l;
+                ui_ne_layout_compute_page(&l, &m, page, k ? names[k] : NULL);
+                CHECK(rect_inside(l.outer, vp) && rect_inside(l.ok_btn, l.outer));
+                /* the Latin page keeps its one hint line, and with no controller every page (verifier N1) */
+                CHECK((page != UI_NE_LATIN && k != 0) || l.hint_lines == 1);
+                if (l.hint.h <= 0.0f) continue;
+                hints++;
+                CHECK(rect_inside(l.hint, l.outer) && l.hint.y >= l.ok_btn.y + l.ok_btn.h);
                 char buf[200];
                 float fpx = 0.0f;
                 int lines = 0;
@@ -640,7 +640,6 @@ static void test_name_entry_legend_compact(void) {
                 two += lines == 2;
                 keys_only += k == 0 && v == 2;
             }
-        }
     }
     CHECK(hints > 0 && two > 0 && keys_only > 0);   /* the two lines and the keyboard legend are exercised */
     CHECK(bad == 0);
@@ -658,7 +657,7 @@ static void test_name_entry_note_compact(void) {
         float hpx = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;
         for (int page = UI_NE_LATIN_SWITCH; page <= UI_NE_ARABIC; page++) {
             UiNeLayout l;
-            ui_ne_layout_compute_page(&l, &m, page);
+            ui_ne_layout_compute_page(&l, &m, page, NULL);
             float npx = 0.0f;
             int k = ui_fit_line(note, 2, hpx, 9.0f, l.note.w, &npx);
             int ok = l.note.w > 0.0f && ui_text_width(note[k], npx) <= l.note.w && npx >= 9.0f &&
@@ -674,6 +673,32 @@ static void test_name_entry_note_compact(void) {
     CHECK(bad == 0);
 }
 
+/* Round 2 verifier N1: with no controller the Latin page draws the keyboard legend, which fits one hint line, so
+ * narrow windows keep master's (9d00a063) layout: no second hint line taken from the keys' height. The values are
+ * master's ui_ne_layout_compute at these viewports. */
+static void test_name_entry_latin_no_pad_matches_master(void) {
+    static const struct { int w, h; float pd; int scale; float outer_h, key_h, ok_y, hint_y, hint_h; } c[] = {
+        { 360, 800, 2.0f, 150, 788.0f, 83.8333f, 631.207f, 727.040f, 48.0f },
+        { 300, 400, 1.0f, 150, 394.0f, 41.9167f, 315.603f, 363.520f, 24.0f },
+    };
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++)
+        for (int touch = 0; touch <= 1; touch++) {
+            UiMetrics m;
+            ui_compute_metrics(&m, c[i].w, c[i].h, c[i].pd, 1.0f, c[i].scale, touch, 0, 0, 0, 0, 0);
+            UiNeLayout l;
+            ui_ne_layout_compute(&l, &m);   /* Latin, no controller */
+            int ok = l.hint_lines == 1 && fabsf(l.outer.h - c[i].outer_h) < 0.01f &&
+                     fabsf(l.keys[0].h - c[i].key_h) < 0.01f && fabsf(l.ok_btn.y - c[i].ok_y) < 0.01f &&
+                     fabsf(l.hint.y - c[i].hint_y) < 0.01f && fabsf(l.hint.h - c[i].hint_h) < 0.01f;
+            if (!ok)
+                fprintf(stderr, "Latin, no controller (%dx%d @%.3g %d%% touch %d): %d hint lines, key h %.4f "
+                        "(master %.4f), ok y %.3f (%.3f), hint y %.3f h %.3f (%.3f, %.3f)\n", c[i].w, c[i].h, c[i].pd,
+                        c[i].scale, touch, l.hint_lines, l.keys[0].h, c[i].key_h, l.ok_btn.y, c[i].ok_y, l.hint.y,
+                        l.hint.h, c[i].hint_y, c[i].hint_h);
+            CHECK(ok);
+        }
+}
+
 int main(void) {
     char dir[] = "/tmp/albw_ui_layout_test.XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
@@ -685,6 +710,7 @@ int main(void) {
     test_name_entry_note_fits();
     test_name_entry_legend_compact();
     test_name_entry_note_compact();
+    test_name_entry_latin_no_pad_matches_master();
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);
