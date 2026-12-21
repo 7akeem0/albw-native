@@ -172,7 +172,8 @@ typedef struct {
     UiRect ok_btn;
     UiRect lang_btn;       /* switches Latin / Arabic letters; zero size on UI_NE_LATIN */
     UiRect note;           /* UI_NE_NOTE_AR, right of the title, else in its own row under it (where the title row
-                            * cannot hold the short note at 9 px); zero size on UI_NE_LATIN */
+                            * cannot hold the short note at 9 px); zero size on UI_NE_LATIN, and where that row would
+                            * leave the keys under 12 px (round 3 Q1) */
     UiRect hint;
     int    hint_lines;     /* 2 where the last legend ui_ne_legend draws (the controller's, with its button names;
                             * the keys' with none) cannot fit one line at 10 px and splits into two at a ", ": the

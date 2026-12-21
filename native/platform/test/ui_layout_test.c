@@ -586,6 +586,7 @@ static const struct { int w, h; float pd; int scale, touch, sl, st, sr, sb; } ne
     { 1080, 2400, 2.625f, 100, 1, 0, 0, 0, 0 },  { 1080, 2400, 2.625f, 150, 1, 0, 0, 0, 0 },
     { 1080, 2400, 2.625f, 80, 1, 0, 0, 0, 0 },   { 2400, 1080, 2.625f, 100, 1, 80, 0, 80, 0 },
     { 720, 1600, 2.0f, 150, 1, 0, 0, 0, 0 },     { 1280, 720, 1.0f, 80, 0, 0, 0, 0, 0 },
+    { 400, 288, 2.0f, 150, 0, 0, 0, 0, 0 },      { 400, 288, 2.0f, 150, 1, 0, 0, 0, 0 },
 };
 #define NE_VIEWS (sizeof ne_views / sizeof ne_views[0])
 
@@ -649,7 +650,7 @@ static void test_name_entry_legend_compact(void) {
  * and inside the panel (at 400x480, 2x density, 150% the title row left it 3.9 px) */
 static void test_name_entry_note_compact(void) {
     static const char *const note[2] = { UI_NE_NOTE_AR, UI_NE_NOTE_AR_SHORT };
-    int bad = 0;
+    int bad = 0, omitted = 0;
     for (size_t i = 0; i < NE_VIEWS; i++) {
         UiMetrics m;
         ne_view_metrics(&m, i);
@@ -663,6 +664,13 @@ static void test_name_entry_note_compact(void) {
             int ok = l.note.w > 0.0f && ui_text_width(note[k], npx) <= l.note.w && npx >= 9.0f &&
                      rect_inside(l.note, l.outer) && rects_disjoint(l.note, l.field) &&
                      (l.note.y > l.title.y || l.note.x >= l.title.x + ui_text_width(UI_NE_TITLE, tpx));
+            /* round 3 Q1: no note only where the title row cannot hold the short one at 9 px and a row of its own
+             * (16 or 18 dp: the short or tall layout) would leave the keys under 12 px */
+            float row_h = (l.title.h < 20.0f * m.scale ? 16.0f : 18.0f) * m.scale;
+            float vp_h = (float)m.fb_h - m.safe_t - m.safe_b;
+            if (l.note.w == 0.0f && l.note.h == 0.0f && ++omitted)
+                ok = l.title.w - ui_text_width(UI_NE_TITLE, tpx) - 12.0f * m.scale < ui_text_width(note[1], 9.0f) &&
+                     l.outer.h - 6.0f * l.keys[0].h + row_h + 6.0f * 12.0f > vp_h;
             if (!ok) {
                 fprintf(stderr, "note %.1f px at %.2f in %.1f px (%dx%d @%.3g %d%%)\n", ui_text_width(note[k], npx),
                         npx, l.note.w, ne_views[i].w, ne_views[i].h, ne_views[i].pd, ne_views[i].scale);
@@ -670,6 +678,67 @@ static void test_name_entry_note_compact(void) {
             }
         }
     }
+    CHECK(bad == 0 && omitted > 0);   /* 400x288 at 2x density, 150%: no room for the note */
+}
+
+/* Codex review round 3 Q1: the action row (the letter switch, Space, Delete, Cancel, OK) stays on screen with the
+ * Arabic letters. At 400x288, 2x density, 150% the note's own row pushed it to y 315-327 of 288. Checked on the
+ * compact viewports, and across a sweep of viewports wherever the Latin page's row (master's) is on screen. */
+static int ne_actions_inside(const UiNeLayout *l, UiRect vp) {
+    const UiRect b[5] = { l->lang_btn, l->space_btn, l->del_btn, l->cancel_btn, l->ok_btn };
+    for (int i = l->lang_btn.w > 0.0f ? 0 : 1; i < 5; i++)
+        if (b[i].w <= 0.0f || !rect_inside(b[i], vp)) return 0;
+    return 1;
+}
+
+static void test_name_entry_actions_on_screen(void) {
+    static const char *const names[][3] = { { "A", "B", "Y" }, { "Cross", "Circle", "Triangle" } };
+    static const float pds[] = { 1.0f, 1.5f, 2.0f, 3.0f };
+    static const int scales[] = { 80, 100, 125, 150 };
+    int bad = 0;
+    long swept = 0;
+    for (size_t i = 0; i < NE_VIEWS; i++) {
+        UiMetrics m;
+        ne_view_metrics(&m, i);
+        UiRect vp = { m.safe_l, m.safe_t, (float)m.fb_w - m.safe_l - m.safe_r, (float)m.fb_h - m.safe_t - m.safe_b };
+        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
+            for (int k = -1; k < 2; k++) {
+                UiNeLayout l;
+                ui_ne_layout_compute_page(&l, &m, page, k >= 0 ? names[k] : NULL);
+                if (!ne_actions_inside(&l, vp)) {
+                    fprintf(stderr, "action row y %.1f-%.1f off %.0f px (%dx%d @%.3g %d%%, page %d, pad %d)\n",
+                            l.ok_btn.y, l.ok_btn.y + l.ok_btn.h, vp.y + vp.h, ne_views[i].w, ne_views[i].h,
+                            ne_views[i].pd, ne_views[i].scale, page, k);
+                    bad++;
+                }
+            }
+    }
+    for (int w = 80; w <= 2600; w += w < 480 ? 16 : 74)
+        for (int h = 80; h <= 2600; h += h < 480 ? 11 : 106)
+            for (size_t a = 0; a < sizeof pds / sizeof pds[0]; a++)
+                for (size_t s = 0; s < sizeof scales / sizeof scales[0]; s++)
+                    for (int touch = 0; touch <= 1; touch++) {
+                        UiMetrics m;
+                        ui_compute_metrics(&m, w, h, pds[a], 1.0f, scales[s], touch, 0, 0, 0, 0, 0);
+                        UiRect vp = { 0.0f, 0.0f, (float)w, (float)h };
+                        UiNeLayout l;
+                        ui_ne_layout_compute(&l, &m);
+                        if (!ne_actions_inside(&l, vp)) continue;   /* master's row is off screen here too */
+                        swept++;
+                        for (int page = UI_NE_LATIN_SWITCH; page <= UI_NE_ARABIC; page++)
+                            for (int k = -1; k < 2; k++) {
+                                ui_ne_layout_compute_page(&l, &m, page, k >= 0 ? names[k] : NULL);
+                                if (!ne_actions_inside(&l, vp)) {
+                                    if (bad < 8)
+                                        fprintf(stderr, "action row y %.1f-%.1f off %d px (%dx%d @%.3g %d%% touch "
+                                                "%d, page %d, pad %d)\n", l.ok_btn.y, l.ok_btn.y + l.ok_btn.h, h, w,
+                                                h, pds[a], scales[s], touch, page, k);
+                                    bad++;
+                                }
+                            }
+                    }
+    CHECK(swept > 10000);
+    if (bad) fprintf(stderr, "action row off screen: %d case(s)\n", bad);
     CHECK(bad == 0);
 }
 
@@ -729,6 +798,7 @@ int main(void) {
     test_name_entry_note_fits();
     test_name_entry_legend_compact();
     test_name_entry_note_compact();
+    test_name_entry_actions_on_screen();
     test_name_entry_latin_no_pad_matches_master();
     test_name_entry_legend_split_balanced();
     char cmd[600];

@@ -950,6 +950,14 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
 
     float fixed_v = top_pad + title_h + note_h + gap1 + field_h + gap2 +
                     4.0f * kgap + act_gap + hint_gap + hint_h + bot_pad;
+    /* round 3 Q1: that row only where the keys keep their least height (12 px) under it; else no note (the README
+     * says it), as at 400x288, 2x density, 150%, where the row pushed the action row off the screen */
+    int note_off = note_row && fixed_v + 6.0f * 12.0f > avail_h;
+    if (note_off) {
+        fixed_v -= note_h;
+        note_row = 0;
+        note_h = 0.0f;
+    }
     float max_ph = ui_maxf(avail_h - (short_h ? 4.0f : 16.0f) * dp, avail_h * 0.96f);
     float kh = ui_clampf((max_ph - fixed_v) / 6.0f, 12.0f, 36.0f * dp);
     if (fixed_v + 6.0f * kh > avail_h && avail_h > fixed_v + 24.0f)
@@ -965,7 +973,7 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     out->title = (UiRect){ px + pad, py + top_pad, pw - pad * 2.0f, title_h };
     if (note_row)   /* its own row, the panel's width */
         out->note = (UiRect){ out->title.x, out->title.y + title_h, out->title.w, note_h };
-    else if (has_switch)   /* the rest of the title row, after the title and a gap */
+    else if (has_switch && !note_off)   /* the rest of the title row, after the title and a gap */
         out->note = (UiRect){ out->title.x + title_tw, out->title.y, out->title.w - title_tw, title_h };
     out->field = (UiRect){ px + pad, out->title.y + title_h + note_h + gap1, pw - pad * 2.0f, field_h };
 
@@ -992,6 +1000,9 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     /* Space, Delete, Cancel, OK; with the letter switch in front of them */
     float bgap = (pw < 340.0f * dp) ? 4.0f * dp : 8.0f * dp;
     int nb = has_switch ? 5 : 4;
+    /* round 3 Q1: the five buttons' gaps at most a fifth of the row (at 80 px wide and 4.5 dp they took all of it,
+     * the buttons none); the four keep master's */
+    if (has_switch && 4.0f * bgap > inner_w * 0.2f) bgap = inner_w * 0.05f;
     float bw = (inner_w - (float)(nb - 1) * bgap) / (float)nb;
     float bx = px + pad;
     if (has_switch) {
