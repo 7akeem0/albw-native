@@ -38,9 +38,15 @@ int main(void) {
     assert(ne_letters(g_ne_text) == 10 && strlen(g_ne_text) == 20);
     ne_add('A');
     assert(ne_letters(g_ne_text) == 10);
-    ne_add(0x0640);   /* tatweel and harakat are not letters Name Entry takes */
-    ne_add(0x064E);
-    assert(ne_letters(g_ne_text) == 10);
+
+    /* tatweel and harakat are not letters Name Entry takes, with room left for them (Codex review round 2 R4) */
+    reset("", 10, 1, UI_NE_ARABIC);
+    ne_add(0x0628);
+    ne_add(0x0640);   /* tatweel */
+    ne_add(0x064E);   /* fatha */
+    ne_add(0x0651);   /* shadda */
+    ne_add(0x0652);   /* sukun */
+    assert(!strcmp(g_ne_text, "\xD8\xA8") && ne_letters(g_ne_text) == 1);
 
     /* Delete takes the whole two-byte letter */
     reset("A", 10, 1, UI_NE_ARABIC);
