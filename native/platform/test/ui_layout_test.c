@@ -743,48 +743,129 @@ static void test_name_entry_actions_on_screen(void) {
 }
 
 /* Codex review round 3 Q2: with the letter switch the action row has five buttons. At 300x400, 150% "Delete"
- * (55.4 px) and "Cancel" (59.8 px) at 18 px overlapped by 7.2 px in buttons 44.4 px wide. Each label, centred at
- * ui_ne_button_px as menu.c ne_draw draws it, lies inside its button and clear of its neighbours; the Latin page's
- * four keep master's size. */
-static float ne_label_width(int b, int page, float px) {
+ * (55.4 px) and "Cancel" (59.8 px) at 18 px overlapped by 7.2 px in buttons 44.4 px wide. Round 4 W1: the labels
+ * fitted only across, and at 800x288, 2x density, 150% the buttons are 10.5 px tall but the labels stayed 36 px: the
+ * final ya's dots of the switch's Arabic label landed at y 290.7-293.3 of 288. Each label's ink box, centred at
+ * ui_ne_button_px as menu.c ne_draw draws it and decoded from the atlases, lies inside its button (so clear of its
+ * neighbours) and, where the row is on screen, inside the viewport; the Latin page's four keep master's size (and
+ * so master's overflow where its buttons are short). */
+typedef struct { float x0, y0, x1, y1; } NeInk;   /* em, from the pen's start on the baseline; x0 > x1: no ink */
+
+/* the median of a texel's RGB in glyph g's atlas box (x0..x1, y0..y1 inclusive), 0 outside it */
+static int ne_texel(const uint8_t *atlas, int aw, int x, int y, const int box[4]) {
+    if (x < box[0] || x > box[1] || y < box[2] || y > box[3]) return 0;
+    const uint8_t *t = atlas + ((size_t)y * (size_t)aw + (size_t)x) * 4u;
+    int lo = t[0] < t[1] ? t[0] : t[1], hi = t[0] < t[1] ? t[1] : t[0];
+    return hi < t[2] ? hi : (lo > t[2] ? lo : t[2]);
+}
+
+/* glyph g's ink in the Inter (ar 0) or Arabic (ar 1) atlas: where the text shader draws (ui_draw.c: the median of
+ * RGB at or over 0.5 less its bias, at most 0.035), the edge interpolated between a texel in and its neighbour out */
+static NeInk ne_glyph_ink(const UiGlyph *g, int ar) {
+    static uint8_t *atlas[2];
+    const int thr = 118;   /* (0.5 - 0.035) * 255 */
+    NeInk k = { 1e9f, 1e9f, -1e9f, -1e9f };
+    if (!(g->ar > g->al && g->ab > g->at)) return k;
+    int aw = ar ? MENU_FONT_AR_ATLAS_W : MENU_FONT_ATLAS_W, ah = ar ? MENU_FONT_AR_ATLAS_H : MENU_FONT_ATLAS_H;
+    if (!atlas[ar]) {
+        atlas[ar] = (uint8_t *)malloc((size_t)aw * (size_t)ah * 4u);
+        CHECK(atlas[ar] != NULL);
+        if (!atlas[ar]) return k;
+        int bytes = aw * ah * 4;
+        CHECK((ar ? ui_font_ar_decompress_rgba(atlas[ar], bytes) : ui_font_decompress_rgba(atlas[ar], bytes)) == 1);
+    }
+    /* the texels whose centres lie in the glyph's atlas bounds */
+    const int box[4] = { (int)ceilf(g->al * (float)aw - 0.5f), (int)floorf(g->ar * (float)aw - 0.5f),
+                         (int)ceilf(g->at * (float)ah - 0.5f), (int)floorf(g->ab * (float)ah - 0.5f) };
+    float tx = (g->pr - g->pl) / ((g->ar - g->al) * (float)aw), ty = (g->pb - g->pt) / ((g->ab - g->at) * (float)ah);
+    for (int y = box[2]; y <= box[3]; y++)
+        for (int x = box[0]; x <= box[1]; x++) {
+            int med = ne_texel(atlas[ar], aw, x, y, box);
+            if (med < thr) continue;
+            float ex = g->pl + (((float)x + 0.5f) / (float)aw - g->al) / (g->ar - g->al) * (g->pr - g->pl);
+            float ey = g->pt + (((float)y + 0.5f) / (float)ah - g->at) / (g->ab - g->at) * (g->pb - g->pt);
+            static const int d[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+            float e[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   /* how far the ink reaches toward each neighbour, in texels */
+            for (int i = 0; i < 4; i++) {
+                int nb = ne_texel(atlas[ar], aw, x + d[i][0], y + d[i][1], box);
+                e[i] = nb >= thr ? 1.0f : (float)(med - thr) / (float)(med - nb);
+            }
+            k.x0 = fminf(k.x0, ex - e[0] * tx); k.x1 = fmaxf(k.x1, ex + e[1] * tx);
+            k.y0 = fminf(k.y0, ey - e[2] * ty); k.y1 = fmaxf(k.y1, ey + e[3] * ty);
+        }
+    return k;
+}
+
+/* label b (ne_labels_fit's order) of the page: its ink box and its advance (*adv), in em */
+static NeInk ne_label_ink(int b, int page, float *adv) {
     static const char *const s[5] = { UI_NE_BTN_LATIN, UI_NE_BTN_SPACE, UI_NE_BTN_DELETE, UI_NE_BTN_CANCEL,
                                       UI_NE_BTN_OK };
+    NeInk k = { 1e9f, 1e9f, -1e9f, -1e9f };
+    float pen = 0.0f;
     if (b == 0 && page == UI_NE_LATIN_SWITCH) {   /* "Arabic" on the Latin letters: the Arabic atlas' glyphs */
         static const uint16_t ar[] = UI_NE_BTN_ARABIC_VIS;
-        float w = 0.0f;
         for (size_t i = 0; i < sizeof ar / sizeof ar[0]; i++) {
             const UiGlyph *g = ui_font_ar_glyph(ar[i]);
             CHECK(g != NULL);
-            if (g) w += g->adv * px;
+            if (!g) continue;
+            NeInk gk = ne_glyph_ink(g, 1);
+            if (gk.x0 <= gk.x1) {
+                k.x0 = fminf(k.x0, pen + gk.x0); k.x1 = fmaxf(k.x1, pen + gk.x1);
+                k.y0 = fminf(k.y0, gk.y0); k.y1 = fmaxf(k.y1, gk.y1);
+            }
+            pen += g->adv;
         }
-        return w;
+    } else {   /* menu.c's ui_text: Inter, kerned */
+        uint32_t prev = 0u;
+        for (const char *p = s[b]; *p; p++) {
+            uint32_t cp = (unsigned char)*p;
+            pen += ui_font_kern(prev, cp);
+            const UiGlyph *g = ui_font_glyph(cp);
+            NeInk gk = ne_glyph_ink(g, 0);
+            if (gk.x0 <= gk.x1) {
+                k.x0 = fminf(k.x0, pen + gk.x0); k.x1 = fmaxf(k.x1, pen + gk.x1);
+                k.y0 = fminf(k.y0, gk.y0); k.y1 = fmaxf(k.y1, gk.y1);
+            }
+            pen += g->adv;
+            prev = cp;
+        }
     }
-    return ui_text_width(s[b], px);
+    *adv = pen;
+    return k;
 }
 
-/* 1 where every label of the page's action row fits as above; *text: the label bounds, for a report */
+/* 1 where every label of the page's action row fits as above; *text: the first that does not, for a report */
 static int ne_labels_fit(const UiMetrics *m, int page, char *text, size_t n) {
     UiNeLayout l;
     ui_ne_layout_compute_page(&l, m, page, NULL);
     float kpx = m->scale * 12.0f > 12.0f ? m->scale * 12.0f : 12.0f;   /* menu.c ne_draw */
     float bpx = ui_ne_button_px(&l, kpx);
     if (page == UI_NE_LATIN) return bpx == kpx;
+    UiRect vp = { m->safe_l, m->safe_t, (float)m->fb_w - m->safe_l - m->safe_r,
+                  (float)m->fb_h - m->safe_t - m->safe_b };
+    int on_screen = ne_actions_inside(&l, vp);
     const UiRect r[5] = { l.lang_btn, l.space_btn, l.del_btn, l.cancel_btn, l.ok_btn };
-    float x0[5], x1[5];
-    int ok = 1;
     for (int b = 0; b < 5; b++) {
-        float w = ne_label_width(b, page, bpx);
-        x0[b] = r[b].x + (r[b].w - w) * 0.5f;
-        x1[b] = x0[b] + w;
-        if (x0[b] < r[b].x || x1[b] > r[b].x + r[b].w) ok = 0;
-        if (b && x0[b] < x1[b - 1]) ok = 0;
+        float adv;
+        NeInk k = ne_label_ink(b, page, &adv);
+        CHECK(k.x0 < k.x1 && k.y0 < k.y1);
+        float x = r[b].x + (r[b].w - adv * bpx) * 0.5f;                                 /* centred */
+        float base = r[b].y + r[b].h * 0.5f + ui_font_cap_height_em() * 0.5f * bpx;   /* ui_baseline_center_y */
+        const float aa = 0.5f;   /* the shader's antialiasing reaches half a pixel out */
+        float ix0 = x + k.x0 * bpx - aa, ix1 = x + k.x1 * bpx + aa;
+        float iy0 = base + k.y0 * bpx - aa, iy1 = base + k.y1 * bpx + aa;
+        int in_btn = ix0 >= r[b].x - 0.01f && iy0 >= r[b].y - 0.01f && ix1 <= r[b].x + r[b].w + 0.01f &&
+                     iy1 <= r[b].y + r[b].h + 0.01f;
+        int in_vp = !on_screen || (ix0 >= vp.x - 0.01f && iy0 >= vp.y - 0.01f && ix1 <= vp.x + vp.w + 0.01f &&
+                                   iy1 <= vp.y + vp.h + 0.01f);
+        if (!in_btn || !in_vp) {
+            snprintf(text, n, "at %.2f px label %d ink x %.1f-%.1f y %.1f-%.1f, button x %.1f-%.1f y %.1f-%.1f, "
+                     "viewport to y %.0f", bpx, b, ix0, ix1, iy0, iy1, r[b].x, r[b].x + r[b].w, r[b].y,
+                     r[b].y + r[b].h, vp.y + vp.h);
+            return 0;
+        }
     }
-    if (!ok)
-        snprintf(text, n, "at %.2f px: %.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f, "
-                 "%.1f-%.1f in %.1f-%.1f, %.1f-%.1f in %.1f-%.1f", bpx, x0[0], x1[0], r[0].x, r[0].x + r[0].w,
-                 x0[1], x1[1], r[1].x, r[1].x + r[1].w, x0[2], x1[2], r[2].x, r[2].x + r[2].w, x0[3], x1[3], r[3].x,
-                 r[3].x + r[3].w, x0[4], x1[4], r[4].x, r[4].x + r[4].w);
-    return ok;
+    return 1;
 }
 
 static void test_name_entry_action_labels_fit(void) {
@@ -792,14 +873,20 @@ static void test_name_entry_action_labels_fit(void) {
     static const int scales[] = { 80, 100, 125, 150 };
     int bad = 0;
     char text[400];
-    for (size_t i = 0; i <= NE_VIEWS; i++) {   /* and Codex's 300x400, 150% */
+    /* and Codex's: round 3 Q2's 300x400, 150%; round 4 W1's 800x288, 2x density, 150% */
+    static const struct { int w, h; float pd; int scale; } codex[] = {
+        { 300, 400, 1.0f, 150 }, { 800, 288, 2.0f, 150 },
+    };
+    for (size_t i = 0; i < NE_VIEWS + sizeof codex / sizeof codex[0]; i++) {
         UiMetrics m;
+        size_t c = i - NE_VIEWS;
         if (i < NE_VIEWS) ne_view_metrics(&m, i);
-        else ui_compute_metrics(&m, 300, 400, 1.0f, 1.0f, 150, 0, 0, 0, 0, 0, 0);
+        else ui_compute_metrics(&m, codex[c].w, codex[c].h, codex[c].pd, 1.0f, codex[c].scale, 0, 0, 0, 0, 0, 0);
         for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++)
             if (!ne_labels_fit(&m, page, text, sizeof text)) {
                 fprintf(stderr, "action labels (%dx%d @%.3g %d%%, page %d) %s\n", m.fb_w, m.fb_h,
-                        i < NE_VIEWS ? ne_views[i].pd : 1.0f, i < NE_VIEWS ? ne_views[i].scale : 150, page, text);
+                        i < NE_VIEWS ? ne_views[i].pd : codex[c].pd, i < NE_VIEWS ? ne_views[i].scale : codex[c].scale,
+                        page, text);
                 bad++;
             }
     }
@@ -818,7 +905,7 @@ static void test_name_entry_action_labels_fit(void) {
                                 bad++;
                             }
                     }
-    if (bad) fprintf(stderr, "action labels overlapping or outside their buttons: %d case(s)\n", bad);
+    if (bad) fprintf(stderr, "action labels' ink outside their buttons or the viewport: %d case(s)\n", bad);
     CHECK(bad == 0);
 }
 

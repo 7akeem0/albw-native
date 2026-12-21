@@ -253,8 +253,8 @@ void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m);   /* UI_NE_LATIN
  * NULL with none: they decide whether the hint takes two lines (hint_lines) */
 void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, int page, const char *const *pad_names);
 /* The size Name Entry's action buttons' labels are drawn at (centred), from px: with the letter switch's five
- * buttons the largest up to px at which every label (the switch's both) fits its button; the Latin page's four
- * keep px (round 3 Q2) */
+ * buttons the largest up to px at which every label (the switch's both) fits its button, across (round 3 Q2) and
+ * up and down (round 4 W1); the Latin page's four keep px */
 float ui_ne_button_px(const UiNeLayout *l, float px);
 
 UiHitResult ui_workspace_hit(const UiWorkspaceLayout *wl, float mx, float my);

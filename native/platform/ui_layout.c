@@ -1019,15 +1019,32 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     out->hint_lines = hint_lines;
 }
 
+/* a glyph's ink inside its plane bounds: they hold half the atlas' distance range and its padding around it, 2 + 2 px
+ * of the 27 px em in both atlases (tools/gen_menu_font.py) */
+#define UI_GLYPH_INK_INSET_EM ((MENU_FONT_PX_RANGE * 0.5f + 2.0f) / MENU_FONT_SIZE)
+
+/* the extent of glyph g's ink above (*up) and below (*down) the baseline, in em, folded into *up / *down */
+static void ui_glyph_ink_y(const UiGlyph *g, float *up, float *down) {
+    if (!g || g->pb <= g->pt) return;   /* no ink: a space */
+    *up = ui_maxf(*up, -(g->pt + UI_GLYPH_INK_INSET_EM));
+    *down = ui_maxf(*down, g->pb - UI_GLYPH_INK_INSET_EM);
+}
+
 /* round 3 Q2: at 300x400, 150% the five buttons were 44.4 px wide and "Delete" and "Cancel" at 18 px overlapped by
- * 7.2 px; one size for every label (the switch's both, so it holds across a page switch), each within 2 px a side */
+ * 7.2 px; one size for every label (the switch's both, so it holds across a page switch), each within 2 px a side.
+ * Round 4 W1: and within 1 px of its button's top and bottom, the ink as drawn (centred on the cap height:
+ * ui_baseline_center_y); at 800x288, 2x density, 150% the buttons are 10.5 px tall and the switch's Arabic label at
+ * 36 px put the final ya's dots at y 290.7-293.3 of 288. The Latin page's four keep px, as on master, short buttons
+ * or not. */
 UI_NOINLINE float ui_ne_button_px(const UiNeLayout *l, float px) {
     if (l->lang_btn.w <= 0.0f) return px;   /* the Latin page's four: master's */
     static const uint16_t arabic[] = UI_NE_BTN_ARABIC_VIS;
-    float ar_em = 0.0f;
+    float ar_em = 0.0f, up = 0.0f, down = 0.0f;
     for (size_t i = 0; i < sizeof arabic / sizeof arabic[0]; i++) {
         const UiGlyph *g = ui_font_ar_glyph(arabic[i]);
-        ar_em += g ? g->adv : ui_font_glyph(arabic[i])->adv;
+        if (!g) g = ui_font_glyph(arabic[i]);
+        ar_em += g->adv;
+        ui_glyph_ink_y(g, &up, &down);
     }
     const struct { const char *s; UiRect r; } b[5] = {
         { UI_NE_BTN_LATIN, l->lang_btn }, { UI_NE_BTN_SPACE, l->space_btn }, { UI_NE_BTN_DELETE, l->del_btn },
@@ -1039,6 +1056,12 @@ UI_NOINLINE float ui_ne_button_px(const UiNeLayout *l, float px) {
         if (i == 0) em = ui_maxf(em, ar_em);
         float avail = ui_maxf(b[i].r.w - 4.0f, b[i].r.w * 0.5f);
         if (em > 0.0f && em * fit > avail) fit = avail / em * 0.995f;
+        for (const char *c = b[i].s; *c; c++) ui_glyph_ink_y(ui_font_glyph((unsigned char)*c), &up, &down);
     }
+    /* the ink from the button's middle: the baseline lies half the cap height under it */
+    float half_cap = ui_font_cap_height_em() * 0.5f;
+    float reach = ui_maxf(up - half_cap, down + half_cap);
+    float half_h = ui_maxf(l->space_btn.h * 0.5f - 1.0f, l->space_btn.h * 0.25f);   /* the five are one height */
+    if (reach > 0.0f && reach * fit > half_h) fit = half_h / reach * 0.995f;
     return fit;
 }
