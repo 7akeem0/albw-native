@@ -595,11 +595,16 @@ static u32 mirror_of(u32 c) {
 // brackets in RTL runs swapped. Returns the glyph count; *rtl: 1 for an RTL paragraph.
 extern "C" int rtl_visual_line(const u16* s, int n, u16* out, int cap, int* rtl) {
     enum { kMax = 128 };
-    u16 shaped[kMax], codes[kMax], order[kMax];
+    u16 src[kMax + 1], shaped[kMax], codes[kMax], order[kMax];
     u8 types[kMax], levels[kMax];
     if (rtl) *rtl = 0;
     if (!s || !out || n <= 0 || cap <= 0) return 0;
     if (n > kMax) n = kMax;
+    // shape_at looks ahead until a NUL (it reads the game's terminated strings); Name Entry's text is not
+    // terminated, so shape a terminated copy of s[0..n)
+    __builtin_memcpy(src, s, (size_t)n * sizeof *src);
+    src[n] = 0;
+    s = src;
     static const ShapeOptions opt = {1, 0, 1};
     shape_string(s, (u32)n, shaped, opt);
     int m = 0;

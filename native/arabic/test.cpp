@@ -206,8 +206,28 @@ static void truncated_tag() {
     munmap(m, 2 * page);
 }
 
+// rtl_visual_line reads s[0..n) only (Codex review F1): Name Entry (menu.c) passes unterminated text, its name
+// in a stack array, one keypad key, a keypad row. A letter after the end must not change the last letter's form,
+// and nothing past the end is read (the page after the letter is not readable).
+static void unterminated_line() {
+    u16 two[2] = {0x0628, 0x0628}, out[4];
+    int rtl = -1, n = rtl_visual_line(two, 1, out, 4, &rtl);
+    if (n != 1 || out[0] != 0xFE8F) fprintf(stderr, "rtl_visual_line(beh, 1) with beh after the end: n %d, %04X\n", n, out[0]);
+    assert(n == 1 && out[0] == 0xFE8F && rtl == 1);   // isolated beh, not the initial form U+FE91
+    long page = sysconf(_SC_PAGESIZE);
+    char* m = (char*)mmap(0, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(m != MAP_FAILED && !mprotect(m + page, page, PROT_NONE));
+    u16* s = (u16*)(m + page) - 1;
+    s[0] = 0x0628;
+    const u16* volatile p = s;
+    n = rtl_visual_line(p, 1, out, 4, &rtl);
+    assert(n == 1 && out[0] == 0xFE8F);
+    munmap(m, 2 * page);
+}
+
 int main() {
     truncated_tag();
+    unterminated_line();
     albw_arabic = 0;
     auto b = layout(u"مرحبا", 300);
     assert(b->attrs[0].color0 == 0x645 && b->attrs[4].x4 == 160 && passes == 1);
