@@ -889,6 +889,10 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
 
     out->outer = (UiRect){ px, py, pw, ph };
     out->title = (UiRect){ px + pad, py + top_pad, pw - pad * 2.0f, title_h };
+    if (has_switch) {   /* the rest of the title row, after the title (menu.c ne_draw: its size) and a gap */
+        float tw = ui_text_width(UI_NE_TITLE, ui_maxf(16.0f * dp, 14.0f)) + 12.0f * dp;
+        if (out->title.w > tw) out->note = (UiRect){ out->title.x + tw, out->title.y, out->title.w - tw, title_h };
+    }
     out->field = (UiRect){ px + pad, out->title.y + title_h + gap1, pw - pad * 2.0f, field_h };
 
     float ky = out->field.y + field_h + gap2;

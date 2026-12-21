@@ -3343,7 +3343,17 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
     ui_round_rect(g_ne_layout.outer, 12.0f * dp, UI_COL_PANEL);
     ui_round_rect_outline(g_ne_layout.outer, 12.0f * dp, 1.2f * dp, UI_COL_BORDER_HI);
 
-    ui_text_clipped_left(g_ne_layout.title, 0.0f, uid_maxf(16.0f * dp, 14.0f), UI_COL_GOLD, "Enter Name");
+    float tpx = uid_maxf(16.0f * dp, 14.0f), hpx = uid_maxf(11.0f * dp, 11.0f);
+    ui_text_clipped_left(g_ne_layout.title, 0.0f, tpx, UI_COL_GOLD, UI_NE_TITLE);
+    if (g_ne_layout.note.w > 0.0f) {   /* Arabic names show only in Arabic: right-aligned, on the title's baseline */
+        static const char *const note[2] = { UI_NE_NOTE_AR, UI_NE_NOTE_AR_SHORT };
+        float npx = hpx;
+        const char *s = note[ui_fit_line(note, 2, hpx, 9.0f, g_ne_layout.note.w, &npx)];
+        ui_push_scissor(g_ne_layout.note);
+        ui_text(g_ne_layout.note.x + g_ne_layout.note.w - ui_text_width(s, npx),
+                ui_baseline_center_y(g_ne_layout.title, tpx), npx, UI_COL_INK_DIM, s);
+        ui_pop_scissor();
+    }
 
     ui_round_rect(g_ne_layout.field, 8.0f * dp, UI_COL_BEZEL);
     ui_round_rect_outline(g_ne_layout.field, 8.0f * dp, 1.2f * dp, UI_COL_GOLD);
@@ -3413,7 +3423,7 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
 
     if (g_ne_layout.hint.h > 0.0f) {
         char padleg[200];
-        ui_text_clipped_left(g_ne_layout.hint, 0.0f, uid_maxf(11.0f * dp, 11.0f), UI_COL_INK_DIM,
+        ui_text_clipped_left(g_ne_layout.hint, 0.0f, hpx, UI_COL_INK_DIM,
                              menu_pad_legend(padleg, sizeof padleg, g_ne_arabic_ok ? LEG_NAME_AR : LEG_NAME));
     }
     ui_end();

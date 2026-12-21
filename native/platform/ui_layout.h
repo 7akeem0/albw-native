@@ -170,11 +170,17 @@ typedef struct {
     UiRect cancel_btn;
     UiRect ok_btn;
     UiRect lang_btn;       /* switches Latin / Arabic letters; zero size on UI_NE_LATIN */
+    UiRect note;           /* UI_NE_NOTE_AR, right of the title; zero size on UI_NE_LATIN */
     UiRect hint;
 } UiNeLayout;
 
 /* Name Entry keypads: Latin only (no switch key), Latin or Arabic letters with the switch key */
 enum { UI_NE_LATIN, UI_NE_LATIN_SWITCH, UI_NE_ARABIC };
+#define UI_NE_TITLE "Enter Name"
+/* With the Arabic language (the switch key), right of the title at the hint's size: the game draws an Arabic
+ * name only in Arabic (blank in any other language; the save keeps it). The short one is for narrow panels. */
+#define UI_NE_NOTE_AR       "Arabic names show only in Arabic"
+#define UI_NE_NOTE_AR_SHORT "Shown only in Arabic"
 /* Name Entry's controller legend in its hint line (menu.c menu_pad_legend; ui_layout_test checks that it fits
  * the widest hint with every controller's button names): %s confirm, cancel and, with the Arabic letters, alt.
  * The on-screen OK and Cancel buttons stand for Enter and Esc where the Tab switch needs the room. */

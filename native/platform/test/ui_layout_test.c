@@ -526,6 +526,38 @@ static void test_name_entry_legend_fits(void) {
     }
 }
 
+/* Codex review F2: with the Arabic language, Name Entry says in its title row that an Arabic name shows only in
+ * Arabic, whole and beside the title, at every UI scale; a phone in portrait at 150% takes the short note */
+static void test_name_entry_note_fits(void) {
+    static const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 3840, 2160 } };
+    static const int scales[] = { 80, 100, 125, 150 };
+    for (size_t s = 0; s < sizeof sizes / sizeof sizes[0]; s++)
+        for (size_t u = 0; u < sizeof scales / sizeof scales[0]; u++) {
+            UiMetrics m;
+            ui_compute_metrics(&m, sizes[s][0], sizes[s][1], 1.0f, 1.0f, scales[u], 0, 0, 0, 0, 0, 0);
+            float tpx = m.scale * 16.0f > 14.0f ? m.scale * 16.0f : 14.0f;   /* menu.c ne_draw */
+            float hpx = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;
+            for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++) {
+                UiNeLayout l;
+                ui_ne_layout_compute_page(&l, &m, page);
+                if (page == UI_NE_LATIN) { CHECK(l.note.w == 0.0f); continue; }   /* Latin only: no note */
+                float w = ui_text_width(UI_NE_NOTE_AR, hpx);
+                if (w > l.note.w) fprintf(stderr, "note %.1f px > %.1f px (%dx%d, %d%%)\n", w, l.note.w, sizes[s][0], sizes[s][1], scales[u]);
+                CHECK(w <= l.note.w);
+                CHECK(l.note.x >= l.title.x + ui_text_width(UI_NE_TITLE, tpx));   /* clear of the title */
+                CHECK(l.note.x + l.note.w <= l.title.x + l.title.w + 0.01f && l.note.y == l.title.y);
+            }
+        }
+    UiMetrics m;
+    ui_compute_metrics(&m, 1080, 2400, 2.625f, 1.0f, 150, 1, 1, 0, 0, 0, 0);
+    UiNeLayout l;
+    ui_ne_layout_compute_page(&l, &m, UI_NE_ARABIC);
+    static const char *const note[2] = { UI_NE_NOTE_AR, UI_NE_NOTE_AR_SHORT };
+    float hpx = m.scale * 11.0f, npx = 0.0f;
+    int k = ui_fit_line(note, 2, hpx, 9.0f, l.note.w, &npx);
+    CHECK(l.note.w > 0.0f && k == 1 && ui_text_width(note[k], npx) <= l.note.w && npx >= 9.0f);
+}
+
 int main(void) {
     char dir[] = "/tmp/albw_ui_layout_test.XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
@@ -534,6 +566,7 @@ int main(void) {
     test_layout_ui_config_roundtrip(dir);
     test_reset_prompt_scope_fits();
     test_name_entry_legend_fits();
+    test_name_entry_note_fits();
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);
