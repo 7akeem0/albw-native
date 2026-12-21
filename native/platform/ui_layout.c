@@ -246,20 +246,48 @@ UI_NOINLINE int ui_fit_line(const char *const *s, int n, float px, float min_px,
     return n - 1;
 }
 
-UI_NOINLINE int ui_ne_legend(char *buf, size_t n, int arabic, const char *confirm, const char *cancel,
-                             const char *alt, float px, float max_w, float *fit_px) {
+/* s split after its last ", " that leaves both lines within max_w at px: the length of the first line (with the
+ * comma), else -1 */
+static int ui_ne_split2(const char *s, float px, float max_w) {
+    int best = -1;
+    for (const char *p = strstr(s, ", "); p; p = strstr(p + 2, ", ")) {
+        int cut = (int)(p - s) + 1;
+        if (ui_text_width_n(s, cut, px) > max_w) break;
+        best = cut;
+    }
+    return best >= 0 && ui_text_width(s + best + 1, px) <= max_w ? best : -1;
+}
+
+UI_NOINLINE int ui_ne_legend(char *buf, size_t n, int arabic, int pad, const char *confirm, const char *cancel,
+                             const char *alt, float px, float max_w, int max_lines, float *fit_px, int *lines) {
     char v[3][200];
     if (arabic) {
         snprintf(v[0], sizeof v[0], UI_NE_LEGEND_AR, confirm, cancel, alt);
         snprintf(v[1], sizeof v[1], UI_NE_LEGEND_AR_MID, confirm, cancel, alt);
-        snprintf(v[2], sizeof v[2], UI_NE_LEGEND_AR_PAD, confirm, cancel, alt);
+        if (pad) snprintf(v[2], sizeof v[2], UI_NE_LEGEND_AR_PAD, confirm, cancel, alt);
+        else snprintf(v[2], sizeof v[2], "%s", UI_NE_LEGEND_AR_KEYS);
     } else {
         snprintf(v[0], sizeof v[0], UI_NE_LEGEND, confirm, cancel);
         snprintf(v[1], sizeof v[1], UI_NE_LEGEND_MID, confirm, cancel);
-        snprintf(v[2], sizeof v[2], UI_NE_LEGEND_PAD, confirm, cancel);
+        if (pad) snprintf(v[2], sizeof v[2], UI_NE_LEGEND_PAD, confirm, cancel);
+        else snprintf(v[2], sizeof v[2], "%s", UI_NE_LEGEND_KEYS);
     }
     const char *const all[3] = { v[0], v[1], v[2] };
-    int k = ui_fit_line(all, 3, px, 10.0f, max_w, fit_px);
+    float min_px = ui_minf(10.0f, px);
+    int k = ui_fit_line(all, 3, px, min_px, max_w, fit_px);
+    *lines = 1;
+    if (max_lines >= 2 && ui_text_width(all[k], *fit_px) > max_w) {   /* two lines rather than cut (round 2 R2) */
+        for (float q = px;; q = ui_maxf(q * 0.95f, min_px)) {
+            int cut = ui_ne_split2(all[k], q, max_w);
+            if (cut >= 0) {
+                if (n) snprintf(buf, n, "%.*s\n%s", cut, all[k], all[k] + cut + 1);
+                *fit_px = q;
+                *lines = 2;
+                return k;
+            }
+            if (q <= min_px) break;
+        }
+    }
     if (n) snprintf(buf, n, "%s", all[k]);
     return k;
 }
@@ -842,6 +870,22 @@ UI_NOINLINE float ui_workspace_ensure_visible(const UiWorkspaceLayout *wl, int r
     return ui_clampf(scroll_y, 0.0f, wl->max_scroll_y);
 }
 
+/* the widest last legend (ui_ne_legend) at px: the keys, or the pad's with every controller's button names
+ * (input.c in_label_text) */
+static float ui_ne_last_legend_w(int arabic, float px) {
+    static const char *const names[][3] = {
+        { "A", "B", "Y" }, { "B", "A", "X" }, { "Cross", "Circle", "Triangle" }, { "Circle", "Cross", "Square" },
+    };
+    float w = ui_text_width(arabic ? UI_NE_LEGEND_AR_KEYS : UI_NE_LEGEND_KEYS, px);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char b[200];
+        if (arabic) snprintf(b, sizeof b, UI_NE_LEGEND_AR_PAD, names[i][0], names[i][1], names[i][2]);
+        else snprintf(b, sizeof b, UI_NE_LEGEND_PAD, names[i][0], names[i][1]);
+        w = ui_maxf(w, ui_text_width(b, px));
+    }
+    return w;
+}
+
 UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
     ui_ne_layout_compute_page(out, m, UI_NE_LATIN);
 }
@@ -892,8 +936,18 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     float hint_gap  = show_hint ? (short_h ? 4.0f : 8.0f) * dp : 0.0f;
     float hint_h    = show_hint ? (short_h ? 16.0f : 18.0f) * dp : 0.0f;
     float bot_pad   = (short_h ? 6.0f  : 8.0f)  * dp;
+    float inner_w   = ui_maxf(pw - pad * 2.0f, 20.0f);
 
-    float fixed_v = top_pad + title_h + gap1 + field_h + gap2 +
+    /* round 2 R2: two hint lines where the last legend cannot fit one at 10 px */
+    int hint_lines = show_hint && ui_ne_last_legend_w(has_switch, 10.0f) > inner_w ? 2 : 1;
+    hint_h *= (float)hint_lines;
+    /* round 2 R3: the note in its own row under the title where the title row (after the title at menu.c ne_draw's
+     * size and a gap) cannot hold the short one at 9 px */
+    float title_tw = ui_text_width(UI_NE_TITLE, ui_maxf(16.0f * dp, 14.0f)) + 12.0f * dp;
+    int note_row = has_switch && pw - pad * 2.0f - title_tw < ui_text_width(UI_NE_NOTE_AR_SHORT, 9.0f);
+    float note_h = note_row ? (short_h ? 16.0f : 18.0f) * dp : 0.0f;
+
+    float fixed_v = top_pad + title_h + note_h + gap1 + field_h + gap2 +
                     4.0f * kgap + act_gap + hint_gap + hint_h + bot_pad;
     float max_ph = ui_maxf(avail_h - (short_h ? 4.0f : 16.0f) * dp, avail_h * 0.96f);
     float kh = ui_clampf((max_ph - fixed_v) / 6.0f, 12.0f, 36.0f * dp);
@@ -908,14 +962,13 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
 
     out->outer = (UiRect){ px, py, pw, ph };
     out->title = (UiRect){ px + pad, py + top_pad, pw - pad * 2.0f, title_h };
-    if (has_switch) {   /* the rest of the title row, after the title (menu.c ne_draw: its size) and a gap */
-        float tw = ui_text_width(UI_NE_TITLE, ui_maxf(16.0f * dp, 14.0f)) + 12.0f * dp;
-        if (out->title.w > tw) out->note = (UiRect){ out->title.x + tw, out->title.y, out->title.w - tw, title_h };
-    }
-    out->field = (UiRect){ px + pad, out->title.y + title_h + gap1, pw - pad * 2.0f, field_h };
+    if (note_row)   /* its own row, the panel's width */
+        out->note = (UiRect){ out->title.x, out->title.y + title_h, out->title.w, note_h };
+    else if (has_switch)   /* the rest of the title row, after the title and a gap */
+        out->note = (UiRect){ out->title.x + title_tw, out->title.y, out->title.w - title_tw, title_h };
+    out->field = (UiRect){ px + pad, out->title.y + title_h + note_h + gap1, pw - pad * 2.0f, field_h };
 
     float ky = out->field.y + field_h + gap2;
-    float inner_w = ui_maxf(pw - pad * 2.0f, 20.0f);
     for (int row = 0; row < 5; row++) {
         const uint16_t *rs = NE_ROWS[arabic][row];
         int len = 0;
@@ -951,4 +1004,5 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
 
     if (show_hint)
         out->hint = (UiRect){ px + pad, ky + kh + hint_gap, inner_w, hint_h };
+    out->hint_lines = hint_lines;
 }

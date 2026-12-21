@@ -3339,13 +3339,17 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
 
     float tpx = uid_maxf(16.0f * dp, 14.0f), hpx = uid_maxf(11.0f * dp, 11.0f);
     ui_text_clipped_left(g_ne_layout.title, 0.0f, tpx, UI_COL_GOLD, UI_NE_TITLE);
-    if (g_ne_layout.note.w > 0.0f) {   /* Arabic names show only in Arabic: right-aligned, on the title's baseline */
+    if (g_ne_layout.note.w > 0.0f) {   /* Arabic names show only in Arabic: right-aligned on the title's baseline,
+                                        * or in its own row under the title (ui_ne_layout_compute_page) */
         static const char *const note[2] = { UI_NE_NOTE_AR, UI_NE_NOTE_AR_SHORT };
+        UiRect r = g_ne_layout.note;
         float npx = hpx;
-        const char *s = note[ui_fit_line(note, 2, hpx, 9.0f, g_ne_layout.note.w, &npx)];
-        ui_push_scissor(g_ne_layout.note);
-        ui_text(g_ne_layout.note.x + g_ne_layout.note.w - ui_text_width(s, npx),
-                ui_baseline_center_y(g_ne_layout.title, tpx), npx, UI_COL_INK_DIM, s);
+        const char *s = note[ui_fit_line(note, 2, hpx, 9.0f, r.w, &npx)];
+        int own_row = r.y > g_ne_layout.title.y;
+        ui_push_scissor(r);
+        ui_text(own_row ? r.x : r.x + r.w - ui_text_width(s, npx),
+                own_row ? ui_baseline_center_y(r, npx) : ui_baseline_center_y(g_ne_layout.title, tpx), npx,
+                UI_COL_INK_DIM, s);
         ui_pop_scissor();
     }
 
@@ -3419,9 +3423,22 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
         char padleg[200];
         InputMenuLabels L;
         float lpx = hpx;
-        input_menu_labels(input_active_pad(NULL, 0), &L);
-        ui_ne_legend(padleg, sizeof padleg, g_ne_arabic_ok, L.confirm, L.cancel, L.alt, hpx, g_ne_layout.hint.w, &lpx);
-        ui_text_clipped_left(g_ne_layout.hint, 0.0f, lpx, UI_COL_INK_DIM, padleg);
+        int lines = 1;
+        uint32_t pad = input_active_pad(NULL, 0);   /* none: the legend keeps the keyboard's keys (round 2 R1) */
+        input_menu_labels(pad, &L);
+        ui_ne_legend(padleg, sizeof padleg, g_ne_arabic_ok, pad != 0, L.confirm, L.cancel, L.alt, hpx,
+                     g_ne_layout.hint.w, g_ne_layout.hint_lines, &lpx, &lines);
+        UiRect r = g_ne_layout.hint;
+        char *nl = lines == 2 ? strchr(padleg, '\n') : NULL;
+        if (nl) {   /* two lines, each in half of the hint */
+            *nl = 0;
+            r.h *= 0.5f;
+            ui_text_clipped_left(r, 0.0f, lpx, UI_COL_INK_DIM, padleg);
+            r.y += r.h;
+            ui_text_clipped_left(r, 0.0f, lpx, UI_COL_INK_DIM, nl + 1);
+        } else {
+            ui_text_clipped_left(r, 0.0f, lpx, UI_COL_INK_DIM, padleg);
+        }
     }
     ui_end();
 }
