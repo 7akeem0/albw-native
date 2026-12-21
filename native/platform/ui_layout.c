@@ -3,6 +3,7 @@
 #include "menu_font.h"
 #include "menu_font_ar.h"   /* Name Entry's Arabic letters */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -243,6 +244,24 @@ UI_NOINLINE int ui_fit_line(const char *const *s, int n, float px, float min_px,
     if (w > max_w && w > 0.0f)   /* width scales with the size: just under it, for float rounding */
         *fit_px = ui_maxf(px * (max_w / w) * 0.995f, ui_minf(min_px, px));
     return n - 1;
+}
+
+UI_NOINLINE int ui_ne_legend(char *buf, size_t n, int arabic, const char *confirm, const char *cancel,
+                             const char *alt, float px, float max_w, float *fit_px) {
+    char v[3][200];
+    if (arabic) {
+        snprintf(v[0], sizeof v[0], UI_NE_LEGEND_AR, confirm, cancel, alt);
+        snprintf(v[1], sizeof v[1], UI_NE_LEGEND_AR_MID, confirm, cancel, alt);
+        snprintf(v[2], sizeof v[2], UI_NE_LEGEND_AR_PAD, confirm, cancel, alt);
+    } else {
+        snprintf(v[0], sizeof v[0], UI_NE_LEGEND, confirm, cancel);
+        snprintf(v[1], sizeof v[1], UI_NE_LEGEND_MID, confirm, cancel);
+        snprintf(v[2], sizeof v[2], UI_NE_LEGEND_PAD, confirm, cancel);
+    }
+    const char *const all[3] = { v[0], v[1], v[2] };
+    int k = ui_fit_line(all, 3, px, 10.0f, max_w, fit_px);
+    if (n) snprintf(buf, n, "%s", all[k]);
+    return k;
 }
 
 UI_NOINLINE void ui_text_wrap(const char *s, float px, float max_w, UiWrapLines *out) {

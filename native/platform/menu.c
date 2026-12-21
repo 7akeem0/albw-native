@@ -2536,7 +2536,7 @@ static MENU_NOINLINE void menu_event(const SDL_Event *e) {
 /* PR #152 D1: the controller legends name the buttons that really confirm, cancel, reset and do the
  * alternate action (input_menu_labels: the effective mapping, as the active controller prints them), so a
  * Nintendo-layout game on an Xbox pad (Android: east confirms) says "B Restart   A Cancel". */
-enum { LEG_MAIN, LEG_COMPACT, LEG_ZOOM, LEG_LANG, LEG_NAME, LEG_NAME_AR };
+enum { LEG_MAIN, LEG_COMPACT, LEG_ZOOM, LEG_LANG };   /* Name Entry's: ne_draw (ui_ne_legend) */
 static MENU_NOINLINE const char *menu_pad_legend(char *buf, size_t n, int which) {
     InputMenuLabels L;
     input_menu_labels(input_active_pad(NULL, 0), &L);
@@ -2550,12 +2550,6 @@ static MENU_NOINLINE const char *menu_pad_legend(char *buf, size_t n, int which)
         break;
     case LEG_LANG:
         snprintf(buf, n, "Unsaved progress will be lost!   %s Restart   %s Cancel", L.confirm, L.cancel);
-        break;
-    case LEG_NAME:
-        snprintf(buf, n, UI_NE_LEGEND, L.confirm, L.cancel);
-        break;
-    case LEG_NAME_AR:   /* Name Entry with the Arabic letters: Tab / the alternate button switch the keypad */
-        snprintf(buf, n, UI_NE_LEGEND_AR, L.confirm, L.cancel, L.alt);
         break;
     default:
         snprintf(buf, n, "D-Pad Nav / Adjust   |   LB/RB Sections   |   %s Activate   |   %s Reset Default   |   "
@@ -3289,7 +3283,7 @@ static MENU_NOINLINE void ne_event(const SDL_Event *e) {
         return;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        input_handle_event(e);   /* the active controller, whose buttons LEG_NAME names (as menu_event) */
+        input_handle_event(e);   /* the active controller, whose buttons the legend names (as menu_event) */
         switch (input_menu_button(e->gbutton.which, e->gbutton.button)) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: ne_cycle(-1); break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: ne_cycle(1); break;
@@ -3421,10 +3415,13 @@ static MENU_NOINLINE void ne_draw(int ww, int wh) {
     ui_round_rect_outline(g_ne_layout.ok_btn, 6.0f * dp, 1.1f * dp, UI_COL_EMERALD);
     ui_text_centered_y(g_ne_layout.ok_btn, 0, 2.0f, kpx, UI_COL_EMERALD, "OK");
 
-    if (g_ne_layout.hint.h > 0.0f) {
+    if (g_ne_layout.hint.h > 0.0f) {   /* with the Arabic letters, Tab / the alternate button switch the keypad */
         char padleg[200];
-        ui_text_clipped_left(g_ne_layout.hint, 0.0f, hpx, UI_COL_INK_DIM,
-                             menu_pad_legend(padleg, sizeof padleg, g_ne_arabic_ok ? LEG_NAME_AR : LEG_NAME));
+        InputMenuLabels L;
+        float lpx = hpx;
+        input_menu_labels(input_active_pad(NULL, 0), &L);
+        ui_ne_legend(padleg, sizeof padleg, g_ne_arabic_ok, L.confirm, L.cancel, L.alt, hpx, g_ne_layout.hint.w, &lpx);
+        ui_text_clipped_left(g_ne_layout.hint, 0.0f, lpx, UI_COL_INK_DIM, padleg);
     }
     ui_end();
 }

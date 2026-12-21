@@ -2,6 +2,7 @@
  * Zero GL / SDL / libm dependencies so host tests and standalone tools compile cleanly.
  */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -181,11 +182,16 @@ enum { UI_NE_LATIN, UI_NE_LATIN_SWITCH, UI_NE_ARABIC };
  * name only in Arabic (blank in any other language; the save keeps it). The short one is for narrow panels. */
 #define UI_NE_NOTE_AR       "Arabic names show only in Arabic"
 #define UI_NE_NOTE_AR_SHORT "Shown only in Arabic"
-/* Name Entry's controller legend in its hint line (menu.c menu_pad_legend; ui_layout_test checks that it fits
- * the widest hint with every controller's button names): %s confirm, cancel and, with the Arabic letters, alt.
- * The on-screen OK and Cancel buttons stand for Enter and Esc where the Tab switch needs the room. */
-#define UI_NE_LEGEND    "Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, Left/%s del, Start OK"
-#define UI_NE_LEGEND_AR "Tab Letters   |   Pad: Up/Down letter, Right/%s add, Left/%s del, %s Letters, Start OK"
+/* Name Entry's legend in its hint line (ui_ne_legend; ui_layout_test checks that one fits the hint at 11 px or
+ * more with every controller's button names at every UI scale): %s confirm, cancel and, with the Arabic letters,
+ * alt. Each shorter one drops what the panel shows anyway: "Pad:", then the keys (the on-screen OK, Cancel and
+ * letter switch buttons stand for Enter, Esc and Tab). With no controller (Xbox names) the keys always fit. */
+#define UI_NE_LEGEND        "Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, Left/%s del, Start OK"
+#define UI_NE_LEGEND_MID    "Enter OK / Esc Cancel  |  Up/Down letter, Right/%s add, Left/%s del, Start OK"
+#define UI_NE_LEGEND_PAD    "Up/Down letter, Right/%s add, Left/%s del, Start OK"
+#define UI_NE_LEGEND_AR     "Tab Letters   |   Pad: Up/Down letter, Right/%s add, Left/%s del, %s Letters, Start OK"
+#define UI_NE_LEGEND_AR_MID "Tab Letters  |  Up/Down letter, Right/%s add, Left/%s del, %s Letters, Start OK"
+#define UI_NE_LEGEND_AR_PAD "Up/Down letter, Right/%s add, Left/%s del, %s Letters, Start OK"
 
 /* Font atlas decompression & UTF-8 text measurement */
 int ui_lz4_decode_block(const uint8_t *src, int slen, uint8_t *dst, int dst_len);
@@ -207,6 +213,11 @@ void ui_text_wrap(const char *s, float px, float max_w, UiWrapLines *out);
 /* One line in max_w: the first of the n strings that fits at px, else the last (the shortest) at the size that
  * fits it, but not below min_px (there it is still cut). Returns its index; *fit_px: the size to draw it at. */
 int ui_fit_line(const char *const *s, int n, float px, float min_px, float max_w, float *fit_px);
+/* Name Entry's legend (UI_NE_LEGEND*, the _AR ones with the Arabic letters) with the active controller's button
+ * names, written to buf: the longest that fits max_w at px (ui_fit_line; the shortest at down to 10 px, else cut).
+ * Returns its index (0 the whole legend); *fit_px: the size to draw it at. */
+int ui_ne_legend(char *buf, size_t n, int arabic, const char *confirm, const char *cancel, const char *alt,
+                 float px, float max_w, float *fit_px);
 
 /* Responsive metrics & workspace geometry */
 void ui_compute_metrics(UiMetrics *m, int fb_w, int fb_h,
