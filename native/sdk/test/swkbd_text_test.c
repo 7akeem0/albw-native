@@ -31,6 +31,11 @@ int main(void) {
     /* mixed, with a lam-alef and taa marbuta: لانا Ali فاطمة */
     assert(put_utf16(mem, 32, "\xD9\x84\xD8\xA7\xD9\x86\xD8\xA7 Ali") == 8);
     units_of(mem, (const uint16_t[]){0x0644, 0x0627, 0x0646, 0x0627, ' ', 'A', 'l', 'i', 0}, 9);
+    /* ALBW_PLAYER_NAME is UTF-8 in every language (Codex review F5): an accented Latin name is its letters, as the
+     * European fonts draw them, not one unit per byte as the ASCII-only version wrote (Zo + 0xC3 + 0xAB) */
+    memset(mem, 0xAA, sizeof mem);
+    assert(put_utf16(mem, 32, "Zo\xC3\xAB") == 3);
+    units_of(mem, (const uint16_t[]){'Z', 'o', 0x00EB, 0}, 4);
     /* outside the BMP: a surrogate pair, never split by the buffer's end */
     assert(put_utf16(mem, 32, "a\xF0\x9F\x99\x82") == 3);
     units_of(mem, (const uint16_t[]){'a', 0xD83D, 0xDE42, 0}, 4);
