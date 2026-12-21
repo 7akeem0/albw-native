@@ -871,14 +871,17 @@ UI_NOINLINE float ui_workspace_ensure_visible(const UiWorkspaceLayout *wl, int r
     return ui_clampf(scroll_y, 0.0f, wl->max_scroll_y);
 }
 
-/* the last legend ui_ne_legend draws, at px: with no controller (pad NULL) the keys', else the pad's with its
- * button names (confirm, cancel, alt) */
-static float ui_ne_last_legend_w(int arabic, const char *const *pad, float px) {
-    if (!pad) return ui_text_width(arabic ? UI_NE_LEGEND_AR_KEYS : UI_NE_LEGEND_KEYS, px);
+/* the hint lines the last legend ui_ne_legend draws needs in max_w (with no controller, pad NULL, the keys', else
+ * the pad's with its button names: confirm, cancel, alt): 2 where it cannot fit one line at 10 px but splits into
+ * two at its ", "; else 1 (the keys' legends have no ", ", so a second line they could never use is not reserved:
+ * verifier N1) */
+static int ui_ne_hint_lines(int arabic, const char *const *pad, float max_w) {
     char b[200];
-    if (arabic) snprintf(b, sizeof b, UI_NE_LEGEND_AR_PAD, pad[0], pad[1], pad[2]);
+    if (!pad) snprintf(b, sizeof b, "%s", arabic ? UI_NE_LEGEND_AR_KEYS : UI_NE_LEGEND_KEYS);
+    else if (arabic) snprintf(b, sizeof b, UI_NE_LEGEND_AR_PAD, pad[0], pad[1], pad[2]);
     else snprintf(b, sizeof b, UI_NE_LEGEND_PAD, pad[0], pad[1]);
-    return ui_text_width(b, px);
+    if (ui_text_width(b, 10.0f) <= max_w) return 1;
+    return ui_ne_split2(b, 10.0f, max_w) >= 0 ? 2 : 1;
 }
 
 UI_NOINLINE void ui_ne_layout_compute(UiNeLayout *out, const UiMetrics *m) {
@@ -935,8 +938,9 @@ UI_NOINLINE void ui_ne_layout_compute_page(UiNeLayout *out, const UiMetrics *m, 
     float inner_w   = ui_maxf(pw - pad * 2.0f, 20.0f);
 
     /* round 2 R2: two hint lines where the last legend drawn (with this controller's names, or the keys' with none)
-     * cannot fit one at 10 px; with no controller the keys' fits, and the keys keep master's height (verifier N1) */
-    int hint_lines = show_hint && ui_ne_last_legend_w(has_switch, pad_names, 10.0f) > inner_w ? 2 : 1;
+     * cannot fit one at 10 px and can use two; with no controller the keys' fits or cannot split, and the keys keep
+     * master's height (verifier N1) */
+    int hint_lines = show_hint ? ui_ne_hint_lines(has_switch, pad_names, inner_w) : 1;
     hint_h *= (float)hint_lines;
     /* round 2 R3: the note in its own row under the title where the title row (after the title at menu.c ne_draw's
      * size and a gap) cannot hold the short one at 9 px */

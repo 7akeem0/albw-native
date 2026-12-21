@@ -673,13 +673,17 @@ static void test_name_entry_note_compact(void) {
     CHECK(bad == 0);
 }
 
-/* Round 2 verifier N1: with no controller the Latin page draws the keyboard legend, which fits one hint line, so
- * narrow windows keep master's (9d00a063) layout: no second hint line taken from the keys' height. The values are
- * master's ui_ne_layout_compute at these viewports. */
+/* Round 2 verifier N1: with no controller the Latin page draws the keyboard legend, which fits one hint line or,
+ * on the narrowest windows, cannot be split (no ", "), so narrow windows keep master's (9d00a063) layout: no second
+ * hint line taken from the keys' height. The values are master's ui_ne_layout_compute at these viewports. */
 static void test_name_entry_latin_no_pad_matches_master(void) {
     static const struct { int w, h; float pd; int scale; float outer_h, key_h, ok_y, hint_y, hint_h; } c[] = {
         { 360, 800, 2.0f, 150, 788.0f, 83.8333f, 631.207f, 727.040f, 48.0f },
         { 300, 400, 1.0f, 150, 394.0f, 41.9167f, 315.603f, 363.520f, 24.0f },
+        /* windows this narrow cannot fit the keyboard legend on one line either, and it has no ", " to split at:
+         * a second line it can never use stays unreserved */
+        { 160, 400, 1.0f, 100, 352.0f, 36.0f, 302.160f, 346.160f, 18.0f },
+        { 80, 201, 1.0f, 80, 197.8f, 20.3f, 158.044f, 181.544f, 12.8f },
     };
     for (size_t i = 0; i < sizeof c / sizeof c[0]; i++)
         for (int touch = 0; touch <= 1; touch++) {

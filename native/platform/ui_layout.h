@@ -175,7 +175,8 @@ typedef struct {
                             * cannot hold the short note at 9 px); zero size on UI_NE_LATIN */
     UiRect hint;
     int    hint_lines;     /* 2 where the last legend ui_ne_legend draws (the controller's, with its button names;
-                            * the keys' with none) cannot fit one line at 10 px: the hint is two lines tall; else 1 */
+                            * the keys' with none) cannot fit one line at 10 px and splits into two at a ", ": the
+                            * hint is two lines tall; else 1 */
 } UiNeLayout;
 
 /* Name Entry keypads: Latin only (no switch key), Latin or Arabic letters with the switch key */
