@@ -3144,6 +3144,9 @@ static int g_ne_ok, g_ne_fresh;
 static int g_ne_arabic_ok, g_ne_page;   /* Arabic letters allowed; the keypad shows them (UI_NE_ARABIC) */
 static SDL_Mutex *g_ne_mu;
 static SDL_Condition *g_ne_cv;
+static UiNeLayout g_ne_layout;
+static int g_ne_open;
+/* ALBW_NE_EDIT_BLOCK_BEGIN: the name's editing, to ALBW_NE_EDIT_BLOCK_END (platform/test/name_entry_test.c) */
 static const char ne_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .-'!?";
 /* the Arabic keypad's letters in the D-pad cycle's order (hamza .. yaa, then the hamza and madda forms) */
 static const uint16_t ne_ar_chars[] = {
@@ -3151,9 +3154,6 @@ static const uint16_t ne_ar_chars[] = {
     0x0635, 0x0636, 0x0637, 0x0638, 0x0639, 0x063A, 0x0641, 0x0642, 0x0643, 0x0644, 0x0645, 0x0646, 0x0647,
     0x0648, 0x064A, 0x0629, 0x0649, 0x0621, 0x0623, 0x0625, 0x0622, 0x0624, 0x0626,
 };
-
-static UiNeLayout g_ne_layout;
-static int g_ne_open;
 
 /* the letters the game's font draws with the Arabic language (rtl_core.h shapes them): hamza .. ghain, faa .. yaa */
 static int ne_is_arabic(uint32_t cp) { return (cp >= 0x0621u && cp <= 0x063Au) || (cp >= 0x0641u && cp <= 0x064Au); }
@@ -3217,6 +3217,7 @@ static void ne_cycle(int d) {
 static void ne_switch_page(void) {
     if (g_ne_arabic_ok) g_ne_page = g_ne_page == UI_NE_ARABIC ? UI_NE_LATIN_SWITCH : UI_NE_ARABIC;
 }
+/* ALBW_NE_EDIT_BLOCK_END */
 
 /* text (UTF-8, Name Entry's letters) -> the glyphs to draw (rtl_visual_line); *rtl: an RTL paragraph */
 static int ne_visual(const char *s, uint16_t *out, int cap, int *rtl) {

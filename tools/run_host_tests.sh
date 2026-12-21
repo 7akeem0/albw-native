@@ -1119,6 +1119,12 @@ suite_layout() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -I"$TMP" \
             native/sdk/test/swkbd_text_test.c -o "$TMP/swkbd_text_test$m" || return 1
         "$TMP/swkbd_text_test$m" || return 1
+        # Name Entry's editing: the Arabic gate, the letter limit, delete, cycle (menu.c ALBW_NE_EDIT_BLOCK)
+        sed -n '/ALBW_NE_EDIT_BLOCK_BEGIN/,/ALBW_NE_EDIT_BLOCK_END/p' native/platform/menu.c > "$TMP/ne_edit_block.inc" || return 1
+        grep -q 'static void ne_add(' "$TMP/ne_edit_block.inc" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform -I"$TMP" \
+            native/platform/ui_layout.c native/platform/test/name_entry_test.c -lm -o "$TMP/name_entry_test$m" || return 1
+        "$TMP/name_entry_test$m" || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing -Inative/platform \
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_layout_test.c \
             -lm -o "$TMP/ui_layout_test$m" || return 1
