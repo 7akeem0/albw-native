@@ -148,6 +148,11 @@ static void player_name() {
     // the file-select name bar: a TextBox holding the name alone
     expect_visual(layout(u"هشام", 300), {0xFEE1, 0xFE8E, 0xFEB8, 0xFEEB});
     expect_visual(layout(u"لانا", 300), {0xFE8E, 0xFEE7, 0xFE8E, 0xFEDF});
+    // alef maksura before a letter (Name Entry takes it anywhere): final or isolated, never U+FBE8 / U+FBE9, which
+    // the game's fonts do not have (Codex review F3)
+    expect_visual(layout(u"ىب", 300), {0xFE8F, 0xFEEF});
+    expect_visual(layout(u"بىب", 300), {0xFE8F, 0xFEF0, 0xFE91});
+    expect_visual(say(u"يا ", u"منىب", u"!"), {'!', 0xFE8F, 0xFEF0, 0xFEE8, 0xFEE3, ' ', 0xFE8E, 0xFEF3});
 }
 
 // rtl_visual_line: the Name Entry overlay's own line (lam-alef ligatures, harakat dropped, mirrored brackets)
@@ -174,11 +179,15 @@ static void overlay_line() {
     overlay(u"(علي)", 1, {'(', 0xFEF2, 0xFEE0, 0xFECB, ')'});
     overlay(u"Link", 0, {'L', 'i', 'n', 'k'});
     overlay(u"ء", 1, {0xFE80});
+    // alef maksura joins only to the letter before it (Codex review F3): the game's fonts have no initial or medial
+    // form (U+FBE8 / U+FBE9), and a name typed here must look the same in the game
+    overlay(u"ىب", 1, {0xFE8F, 0xFEEF});
+    overlay(u"بىب", 1, {0xFE8F, 0xFEF0, 0xFE91});
     u16 out[4];
     assert(rtl_visual_line((const u16*)u"هشام", 4, out, 2, 0) == 2 && out[0] == 0xFEE1 && out[1] == 0xFE8E);
     assert(rtl_visual_line(0, 4, out, 4, 0) == 0);
-    // every letter Name Entry takes, in every position, comes out as an Arabic Presentation Forms-B code point or,
-    // for alef maksura inside a word, U+FBE8 / U+FBE9 (the forms menu_font_ar.h has: ui_layout_test checks them)
+    // every letter Name Entry takes, in every position, comes out as an Arabic Presentation Forms-B code point (the
+    // forms menu_font_ar.h has: ui_layout_test checks them), never alef maksura's U+FBE8 / U+FBE9 (not in the game's fonts)
     for (u32 c = 0x0621; c <= 0x064A; c++) {
         if (c > 0x063A && c < 0x0641) continue;
         const u16 ctx[4][3] = {{(u16)c}, {0x0628, (u16)c}, {(u16)c, 0x0628}, {0x0628, (u16)c, 0x0628}};
@@ -186,7 +195,7 @@ static void overlay_line() {
         for (int k = 0; k < 4; k++) {
             int rtl, n = rtl_visual_line(ctx[k], len[k], out, 4, &rtl);
             assert(rtl == 1 && n == len[k]);
-            for (int i = 0; i < n; i++) assert((out[i] >= 0xFE80 && out[i] <= 0xFEFC) || out[i] == 0xFBE8 || out[i] == 0xFBE9);
+            for (int i = 0; i < n; i++) assert(out[i] >= 0xFE80 && out[i] <= 0xFEFC);
         }
     }
 }
