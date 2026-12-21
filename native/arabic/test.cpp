@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 int albw_arabic = 1, albw_arabic_trace;
@@ -234,9 +235,45 @@ static void unterminated_line() {
     munmap(m, 2 * page);
 }
 
+// A control unit in Name Entry's text (a crafted save name, initial text or ALBW_PLAYER_NAME: typed input has
+// none) is not read as an MSBT tag: 0x0E would make the shaper's look-ahead jump by its size word, here 0xFE8F >> 1
+// units (~64 KB) past rtl_visual_line's local copy. The call runs on its own 32 KB stack with 128 KB of PROT_NONE
+// above it, so such a jump faults instead of reading the caller's stack.
+static u16 ctl_out[8];
+static int ctl_n[2], ctl_rtl[2];
+static void control_units_on_stack() {
+    static const u16 tag[] = {0x0628, 0x000E, 0x0628, 0x0628, 0xFE8F};   // size word 0xFE8F in the text itself
+    static const u16 tag15[] = {0x0628, 0x000F};
+    ctl_n[0] = rtl_visual_line(tag, 5, ctl_out, 8, &ctl_rtl[0]);
+    ctl_n[1] = rtl_visual_line(tag15, 2, ctl_out + 5, 3, &ctl_rtl[1]);
+}
+
+static void control_units() {
+    enum { kStack = 32 << 10, kGuard = 128 << 10 };
+    char* m = (char*)mmap(0, kStack + kGuard, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(m != MAP_FAILED && !mprotect(m + kStack, kGuard, PROT_NONE));
+    static ucontext_t main_ctx, ctl_ctx;
+    assert(!getcontext(&ctl_ctx));
+    ctl_ctx.uc_stack.ss_sp = m;
+    ctl_ctx.uc_stack.ss_size = kStack;
+    ctl_ctx.uc_link = &main_ctx;
+    makecontext(&ctl_ctx, control_units_on_stack, 0);
+    assert(!swapcontext(&main_ctx, &ctl_ctx));
+    munmap(m, kStack + kGuard);
+    // the control unit shows as U+FFFD and joins nothing: isolated beh, then initial, medial, final beh
+    static const u16 want[] = {0xFE90, 0xFE92, 0xFE91, 0xFFFD, 0xFE8F, 0xFFFD, 0xFE8F};
+    if (ctl_n[0] != 5 || ctl_n[1] != 2 || memcmp(ctl_out, want, sizeof want) || ctl_rtl[0] != 1 || ctl_rtl[1] != 1) {
+        fprintf(stderr, "rtl_visual_line with control units: n %d %d:", ctl_n[0], ctl_n[1]);
+        for (int i = 0; i < 7; i++) fprintf(stderr, " %04X", ctl_out[i]);
+        fprintf(stderr, "\n");
+        assert(!"control unit read as a tag");
+    }
+}
+
 int main() {
     truncated_tag();
     unterminated_line();
+    control_units();
     albw_arabic = 0;
     auto b = layout(u"مرحبا", 300);
     assert(b->attrs[0].color0 == 0x645 && b->attrs[4].x4 == 160 && passes == 1);

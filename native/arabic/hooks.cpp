@@ -601,8 +601,10 @@ extern "C" int rtl_visual_line(const u16* s, int n, u16* out, int cap, int* rtl)
     if (!s || !out || n <= 0 || cap <= 0) return 0;
     if (n > kMax) n = kMax;
     // shape_at looks ahead until a NUL (it reads the game's terminated strings); Name Entry's text is not
-    // terminated, so shape a terminated copy of s[0..n)
-    __builtin_memcpy(src, s, (size_t)n * sizeof *src);
+    // terminated, so shape a terminated copy of s[0..n). Name Entry's text has no MSBT tags: a control unit (a
+    // crafted save name, initial text or ALBW_PLAYER_NAME) becomes U+FFFD, or 0x0E / 0x0F would be read as a tag
+    // and the look-ahead would jump by its size word past the copy
+    for (int i = 0; i < n; ++i) src[i] = s[i] < 0x20 ? 0xFFFD : s[i];
     src[n] = 0;
     s = src;
     static const ShapeOptions opt = {1, 0, 1};
