@@ -132,6 +132,37 @@ uint8_t *yaz0_encode(const uint8_t *p, uint32_t n, size_t *size) {
     return fit ? fit : out;
 }
 
+/* Run a recipe's instructions (ops, bytes long): exactly out bytes into dst, from the player's archive (src, raw bytes
+ * decompressed) and, for a USA recipe, the European recipe's instructions (pool, pool_n bytes; NULL for a European
+ * recipe). 0 = done; -1 = an instruction out of bounds or the wrong length. archive_ops_test runs it. */
+static int apply_ops(const uint8_t *ops, uint32_t bytes, const uint8_t *src, uint32_t raw, const uint8_t *pool,
+                     uint32_t pool_n, uint8_t *dst, uint32_t out) {
+    uint32_t used = 0;
+    for (size_t i = 0; i < bytes;) {
+        /* LE length, LE source offset or UINT32_MAX followed by literal bytes; USA recipes: FROM_EU | offset in pool */
+        uint32_t len, off;
+        if (bytes-i < 8) return -1;
+        memcpy(&len, ops+i, 4);
+        memcpy(&off, ops+i+4, 4);
+        i += 8;
+        if (len > out-used) return -1;
+        if (off == UINT32_MAX) {
+            if (len > bytes-i) return -1;
+            memcpy(dst+used, ops+i, len);
+            i += len;
+        } else if (off & FROM_EU) {
+            off &= ~FROM_EU;
+            if (!pool || off > pool_n || len > pool_n-off) return -1;
+            memcpy(dst+used, pool+off, len);
+        } else {
+            if (off > raw || len > raw-off) return -1;
+            memcpy(dst+used, src+off, len);
+        }
+        used += len;
+    }
+    return used == out ? 0 : -1;
+}
+
 uint8_t *arabic_archive(const char *path, const uint8_t *src, size_t *size) {
     int usa = 0, eu_usa = 1;
     const Recipe *r = lookup(path, &usa), *eu = NULL;
@@ -156,32 +187,9 @@ uint8_t *arabic_archive(const char *path, const uint8_t *src, size_t *size) {
     } else if (r->input != r->raw) goto done;
     if (checksum(src, r->raw) != r->crc || !(ops = instructions(r, usa ? arabic_blob_usa : arabic_blob)) ||
         (eu && !(pool = instructions(eu, arabic_blob)))) goto done;
-    uint32_t used = 0;
-    for (size_t i = 0; i < bytes;) {
-        /* LE length, LE source offset or UINT32_MAX followed by literal bytes; USA recipes: FROM_EU | offset in pool */
-        uint32_t len, off;
-        if (bytes-i < 8) goto done;
-        memcpy(&len, ops+i, 4);
-        memcpy(&off, ops+i+4, 4);
-        i += 8;
-        if (len > r->output-used) goto done;
-        if (off == UINT32_MAX) {
-            if (len > bytes-i) goto done;
-            memcpy(dst+used, ops+i, len);
-            i += len;
-        } else if (off & FROM_EU) {
-            off &= ~FROM_EU;
-            if (!pool || off > pool_n || len > pool_n-off) goto done;
-            memcpy(dst+used, pool+off, len);
-        } else {
-            if (off > r->raw || len > r->raw-off) goto done;
-            memcpy(dst+used, src+off, len);
-        }
-        used += len;
-    }
-    if (used != r->output) goto done;
-    if (packed) result = yaz0_encode(dst, used, size);
-    else { result = dst; dst = NULL; *size = used; }
+    if (apply_ops(ops, bytes, src, r->raw, pool, pool_n, dst, r->output)) goto done;
+    if (packed) result = yaz0_encode(dst, r->output, size);
+    else { result = dst; dst = NULL; *size = r->output; }
 done:
     free(raw);
     free(ops);
