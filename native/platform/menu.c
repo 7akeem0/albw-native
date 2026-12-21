@@ -2552,12 +2552,10 @@ static MENU_NOINLINE const char *menu_pad_legend(char *buf, size_t n, int which)
         snprintf(buf, n, "Unsaved progress will be lost!   %s Restart   %s Cancel", L.confirm, L.cancel);
         break;
     case LEG_NAME:
-        snprintf(buf, n, "Type name / Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, Left/%s del, Start OK",
-                 L.confirm, L.cancel);
+        snprintf(buf, n, UI_NE_LEGEND, L.confirm, L.cancel);
         break;
     case LEG_NAME_AR:   /* Name Entry with the Arabic letters: Tab / the alternate button switch the keypad */
-        snprintf(buf, n, "Type name / Tab Letters / Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, "
-                 "Left/%s del, %s Letters, Start OK", L.confirm, L.cancel, L.alt);
+        snprintf(buf, n, UI_NE_LEGEND_AR, L.confirm, L.cancel, L.alt);
         break;
     default:
         snprintf(buf, n, "D-Pad Nav / Adjust   |   LB/RB Sections   |   %s Activate   |   %s Reset Default   |   "

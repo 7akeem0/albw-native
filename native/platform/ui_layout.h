@@ -175,6 +175,11 @@ typedef struct {
 
 /* Name Entry keypads: Latin only (no switch key), Latin or Arabic letters with the switch key */
 enum { UI_NE_LATIN, UI_NE_LATIN_SWITCH, UI_NE_ARABIC };
+/* Name Entry's controller legend in its hint line (menu.c menu_pad_legend; ui_layout_test checks that it fits
+ * the widest hint with every controller's button names): %s confirm, cancel and, with the Arabic letters, alt.
+ * The on-screen OK and Cancel buttons stand for Enter and Esc where the Tab switch needs the room. */
+#define UI_NE_LEGEND    "Enter OK / Esc Cancel   |   Pad: Up/Down letter, Right/%s add, Left/%s del, Start OK"
+#define UI_NE_LEGEND_AR "Tab Letters   |   Pad: Up/Down letter, Right/%s add, Left/%s del, %s Letters, Start OK"
 
 /* Font atlas decompression & UTF-8 text measurement */
 int ui_lz4_decode_block(const uint8_t *src, int slen, uint8_t *dst, int dst_len);

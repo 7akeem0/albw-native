@@ -499,6 +499,33 @@ static void test_reset_prompt_scope_fits(void) {
     CHECK(ui_fit_line(all, 2, 36.0f, 12.0f, 20.0f, &fpx) == 1 && fpx == 12.0f);
 }
 
+/* Codex review F4: Name Entry's controller legend fits its hint line uncut (ui_text_clipped_left elides it) with
+ * every controller's button names, where the panel is at its widest: at 11 px (dp 1, a 508 px hint) and scaled up */
+static void test_name_entry_legend_fits(void) {
+    static const char *const names[][3] = {   /* confirm, cancel, alt (input.c in_label_text) */
+        { "A", "B", "Y" }, { "B", "A", "X" }, { "Cross", "Circle", "Triangle" }, { "Circle", "Cross", "Square" },
+    };
+    static const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 3840, 2160 } };
+    for (size_t s = 0; s < sizeof sizes / sizeof sizes[0]; s++) {
+        UiMetrics m;
+        ui_compute_metrics(&m, sizes[s][0], sizes[s][1], 1.0f, 1.0f, 100, 0, 0, 0, 0, 0, 0);
+        float px = m.scale * 11.0f > 11.0f ? m.scale * 11.0f : 11.0f;   /* menu.c: uid_maxf(11.0f * dp, 11.0f) */
+        for (int page = UI_NE_LATIN; page <= UI_NE_ARABIC; page++) {
+            UiNeLayout l;
+            ui_ne_layout_compute_page(&l, &m, page);
+            CHECK(l.hint.h > 0.0f);
+            for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+                char buf[200];
+                if (page == UI_NE_LATIN) snprintf(buf, sizeof buf, UI_NE_LEGEND, names[k][0], names[k][1]);
+                else snprintf(buf, sizeof buf, UI_NE_LEGEND_AR, names[k][0], names[k][1], names[k][2]);
+                float w = ui_text_width(buf, px);
+                if (w > l.hint.w) fprintf(stderr, "legend %.1f px > hint %.1f px (%dx%d): %s\n", w, l.hint.w, sizes[s][0], sizes[s][1], buf);
+                CHECK(w <= l.hint.w);
+            }
+        }
+    }
+}
+
 int main(void) {
     char dir[] = "/tmp/albw_ui_layout_test.XXXXXX";
     if (!mkdtemp(dir)) { perror("mkdtemp"); return 1; }
@@ -506,6 +533,7 @@ int main(void) {
     test_responsive_breakpoints_and_hit();
     test_layout_ui_config_roundtrip(dir);
     test_reset_prompt_scope_fits();
+    test_name_entry_legend_fits();
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "warning: could not remove %s\n", dir);
